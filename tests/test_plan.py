@@ -8,6 +8,8 @@ from fakes import FakeRunner, settings
 from security_scanner.candidates import build
 from security_scanner.models import (ComposeRef, Finding, FixKind, Impact, Risk, ScanMethod, Target, TargetKind)
 from security_scanner.planner import OpencodePlanner, clean_text, parse_plan, reply_text
+from security_scanner.registry import parse_reference
+from security_scanner.upstream import ImageUpdate
 
 HOST = Target(id="host", kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS)
 COMPOSE = (ComposeRef("ollama", "ollama", "/home/u/containers/ollama", ("/home/u/containers/ollama/compose.yaml",)),)
@@ -22,34 +24,67 @@ def image(tid: str, ref: str, digest: str = "r@sha256:1", compose: tuple[Compose
                   image_id=f"sha256:{tid}", digest_ref=digest, containers=(tid,), compose=compose)
 
 
+def update(tid: str, ref: str, rebuilt: str = "", rebuilt_fixes: frozenset[tuple[str, str]] = frozenset(),
+           patch: str = "", patch_fixes: frozenset[tuple[str, str]] = frozenset(), other: str = "") -> ImageUpdate:
+    return ImageUpdate(tid, parse_reference(ref), rebuilt, rebuilt_fixes, patch, patch_fixes, other)
+
+
 def test_candidates_follow_the_impact_rules() -> None:
+    caddy_compose = (ComposeRef("caddy", "caddy", "/home/u/containers/caddy", ("/home/u/containers/caddy/compose.yaml",)),)
     targets = [HOST, image("ollama", "ollama/ollama"), image("mm", "mattermost/x:11.7.15"),
-               image("broker", "agent_broker:latest", digest=""),
+               image("caddy", "caddy:2.11.9-alpine", compose=caddy_compose), image("noip", "ghcr.io/n/noip:3.3.0"),
+               image("broker", "agent_broker:latest", digest=""), image("scanner", "security_scanner:latest", digest=""),
                image("aio1", "ghcr.io/nextcloud-releases/aio-apache:latest"),
                image("aio2", "ghcr.io/nextcloud-releases/aio-redis:latest")]
     findings = [f("host", "openssl", "HIGH"), f("host", "linux-image-6.8.0-1-generic", "CRITICAL"),
                 f("host", "containerd.io", "LOW"), f("host", "requests", "HIGH", package_type="python-pkg"),
                 f("host", "zlib", "LOW", fixed=""),
-                f("ollama", "glibc", "HIGH"), f("mm", "x", "LOW"), f("broker", "y", "CRITICAL"),
+                f("ollama", "glibc", "HIGH"), f("mm", "x", "LOW"), f("caddy", "musl", "HIGH", package_type="alpine"),
+                f("noip", "ssl", "CRITICAL", package_type="debian"),
+                f("broker", "libc", "CRITICAL"), f("broker", "cryptography", "HIGH", package_type="python-pkg"),
+                f("scanner", "libc", "HIGH"),
                 f("aio1", "a", "HIGH"), f("aio2", "b", "LOW")]
-    candidates = {c.key: c for c in build(targets, findings, settings().docker)}
-    packages = [c for c in candidates.values() if c.kind is FixKind.APT_UPGRADE and c.impact is Impact.LOW][0]
+    updates = {
+        "ollama": update("ollama", "ollama/ollama", rebuilt="sha256:" + "2" * 64,
+                         rebuilt_fixes=frozenset({("glibc", "CVE-glibc-HIGH")})),
+        "mm": update("mm", "mattermost/x:11.7.15", other="11.11.4"),
+        "caddy": update("caddy", "caddy:2.11.9-alpine", patch="2.11.10-alpine",
+                        patch_fixes=frozenset({("musl", "CVE-musl-HIGH")})),
+        "noip": update("noip", "ghcr.io/n/noip:3.3.0"),
+    }
+    cands = build(targets, findings, settings(), updates)
+    by_target = {(c.target_ids[0], c.kind): c for c in cands}
+    packages = [c for c in cands if c.kind is FixKind.APT_UPGRADE and c.impact is Impact.LOW][0]
     assert packages.packages == ("openssl",) and packages.risk is Risk.HIGH
-    reboot = [c for c in candidates.values() if c.packages == ("linux-image-6.8.0-1-generic",)][0]
-    assert reboot.impact is Impact.HIGH and reboot.risk is Risk.CRITICAL
-    docker = [c for c in candidates.values() if c.packages == ("containerd.io",)][0]
-    assert docker.impact is Impact.MEDIUM
-    kinds = {c.kind: c for c in candidates.values()}
-    assert kinds[FixKind.PULL_RECREATE].target_ids == ("ollama",)
-    assert kinds[FixKind.AIO_UPDATE].target_ids == ("aio1", "aio2")
-    manual = [c for c in candidates.values() if c.kind is FixKind.MANUAL]
-    assert {c.target_ids[0] for c in manual} == {"host", "mm", "broker"}
-    assert all(c.impact is Impact.HIGH for c in manual)
-    assert not any("zlib" in c.packages for c in candidates.values())
+    reboot = [c for c in cands if c.packages == ("linux-image-6.8.0-1-generic",)][0]
+    assert reboot.impact is Impact.HIGH and reboot.risk is Risk.CRITICAL and "reboot" in " ".join(reboot.steps)
+    assert [c for c in cands if c.packages == ("containerd.io",)][0].impact is Impact.MEDIUM
+    assert by_target[("ollama", FixKind.PULL_RECREATE)].impact is Impact.MEDIUM
+    tag = by_target[("caddy", FixKind.MANUAL)]
+    assert "`image: caddy:2.11.9-alpine` to `image: caddy:2.11.10-alpine`" in " ".join(tag.steps)
+    assert "projects/deployment_h/caddy/compose.yaml" in " ".join(tag.steps)
+    assert "/home/u/repos/deployment_h/caddy/deploy.sh" in " ".join(tag.steps)
+    upgrade = by_target[("mm", FixKind.MANUAL)]
+    assert upgrade.steps[0].startswith("Decide first") and "11.11.4" in upgrade.steps[1]
+    assert by_target[("noip", FixKind.WAITING)].risk is Risk.CRITICAL
+    assert by_target[("broker", FixKind.REBUILD)].impact is Impact.MEDIUM
+    libraries = by_target[("broker", FixKind.MANUAL)]
+    assert "`cryptography` 1 → 2" in " ".join(libraries.steps) and "projects/gustaw/gustaw_agent_broker" in " ".join(
+        libraries.steps)
+    assert ("scanner", FixKind.REBUILD) not in by_target and ("scanner", FixKind.MANUAL) in by_target
+    assert by_target[("aio1", FixKind.AIO_UPDATE)].target_ids == ("aio1", "aio2")
+    assert not any("zlib" in c.packages for c in cands)
+
+
+def test_an_image_without_an_upstream_fix_waits() -> None:
+    target = image("ollama", "ollama/ollama")
+    [cand] = build([target], [f("ollama", "glibc", "HIGH")], settings(),
+                   {"ollama": update("ollama", "ollama/ollama")})
+    assert cand.kind is FixKind.WAITING
 
 
 def test_parse_plan_accepts_only_data_that_fits_a_candidate() -> None:
-    cands = build([HOST], [f("host", "openssl", "HIGH"), f("host", "curl", "LOW")], settings().docker)
+    cands = build([HOST], [f("host", "openssl", "HIGH"), f("host", "curl", "LOW")], settings(), {})
     key = cands[0].key
     reply = json.dumps({"fixes": [
         {"candidate": key, "include": True, "packages": ["openssl"], "risk": "low", "impact": "medium",
@@ -66,7 +101,7 @@ def test_parse_plan_accepts_only_data_that_fits_a_candidate() -> None:
 
 
 def test_parse_plan_refuses_packages_outside_the_candidate() -> None:
-    cands = build([HOST], [f("host", "openssl", "HIGH")], settings().docker)
+    cands = build([HOST], [f("host", "openssl", "HIGH")], settings(), {})
     reply = json.dumps({"fixes": [{"candidate": cands[0].key, "packages": ["openssl", "netcat"]}]})
     plan = parse_plan(reply, cands)
     assert plan.fixes[0].packages == ("openssl",) and not plan.fixes[0].reviewed
@@ -82,7 +117,7 @@ def test_reply_text_joins_the_text_events() -> None:
 def test_planner_falls_back_when_the_agent_fails() -> None:
     runner = FakeRunner()
     runner.on(["docker", "exec"], "", returncode=1, stderr="boom")
-    cands = build([HOST], [f("host", "openssl", "HIGH")], settings().docker)
+    cands = build([HOST], [f("host", "openssl", "HIGH")], settings(), {})
     plan = OpencodePlanner(runner, settings().opencode).plan("r1", cands, [HOST], [])
     assert not plan.ok and len(plan.fixes) == 1
     argv = runner.calls[0]
@@ -98,5 +133,11 @@ def test_a_local_image_with_a_moving_tag_is_never_pulled() -> None:
     local = Target(id="claude", kind=TargetKind.IMAGE, name="claude_server:latest", method=ScanMethod.ARCHIVE,
                    image_ref="claude_server:latest", image_id="sha256:c", digest_ref="", containers=("c",),
                    compose=COMPOSE)
-    [candidate] = build([local], [f("claude", "y", "HIGH")], settings().docker)
+    [candidate] = build([local], [f("claude", "y", "HIGH")], settings(), {})
     assert candidate.kind is FixKind.MANUAL
+
+
+def test_a_skip_of_the_agent_becomes_a_remark() -> None:
+    cands = build([HOST], [f("host", "openssl", "LOW")], settings(), {})
+    plan = parse_plan(json.dumps({"fixes": [{"candidate": cands[0].key, "include": False}]}), cands)
+    assert plan.fixes[0].remark and plan.fixes[0].reviewed

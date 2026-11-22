@@ -131,6 +131,8 @@ def test_hook_url_takes_the_host_of_the_base_url() -> None:
 
 def test_example_configuration_needs_a_digest() -> None:
     raw = yaml.safe_load((PROJECT / "config" / "config.example.yaml").read_text())
+    raw["deployment"]["host_clone"] = "/home/u/repos/deployment_h"
+    raw["deployment"]["host_home"] = "/home/u"
     with pytest.raises(ConfigError, match="digest"):
         parse(raw)
     raw["trivy"]["image"] = "aquasec/trivy:0.76.2@sha256:" + "b" * 64

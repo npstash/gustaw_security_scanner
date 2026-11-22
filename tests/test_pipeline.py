@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fakes import FakePoster, FakeRunner, container, docker_inventory, settings, trivy_report
+from fakes import FakePoster, FakeRegistry, FakeRunner, container, docker_inventory, settings, trivy_report
 
 from security_scanner.approvals import Approvals
 from security_scanner.config import Folders
@@ -36,6 +36,8 @@ def make(tmp_path: Path, agent_ok: bool = True) -> tuple[Pipeline, Store, FakePo
     image = trivy_report(("CVE-4", "glibc", "1", "2", "HIGH"), package_type="debian")
 
     def trivy(argv: list[str], stdin: str | None) -> CommandResult:
+        if argv[-1].endswith("2" * 64):  # the rebuilt image upstream: it has no finding
+            return CommandResult(tuple(argv), 0, json.dumps({"Results": []}), "")
         return CommandResult(tuple(argv), 0, host if "rootfs" in argv else image, "")
 
     runner.on_call(["docker", "run", "--rm", "--read-only"], trivy)
@@ -48,7 +50,8 @@ def make(tmp_path: Path, agent_ok: bool = True) -> tuple[Pipeline, Store, FakePo
     store = Store(folders.data / "state.db")
     poster = FakePoster()
     pipeline = Pipeline(runner, conf, folders, store, poster, OpencodePlanner(runner, conf.opencode),
-                        Executor(runner, conf.docker, conf.apply_fixes), HostLock(tmp_path / "host.lock"))
+                        Executor(runner, conf.docker, conf.apply_fixes), HostLock(tmp_path / "host.lock"),
+                        FakeRegistry("sha256:" + "2" * 64))
     return pipeline, store, poster, runner
 
 
@@ -68,13 +71,16 @@ def test_a_run_reports_fixes_automatically_and_asks_for_approvals(tmp_path: Path
     assert (tmp_path / "d" / "results" / run_id / "targets.tsv").is_file()
 
 
-def test_the_matrix_counts_the_findings_by_risk_and_impact(tmp_path: Path) -> None:
-    pipeline, _, poster, _ = make(tmp_path)
+def test_the_summary_counts_the_fixes_by_how_and_risk(tmp_path: Path) -> None:
+    pipeline, store, poster, _ = make(tmp_path)
     pipeline.run()
     text = str(poster.messages[0]["text"])
-    assert "| **critical** | 1 | 0 | 0 | 0 | 0 | 1 |" in text  # openssl, low impact
-    assert "| **high** | 0 | 1 | 1 | 0 | 0 | 2 |" in text  # glibc in ollama (medium), kernel (high)
-    assert "| **low** | 0 | 0 | 0 | 1 | 0 | 1 |" in text  # zlib, no fix
+    assert "3 fixes available (dry run)" in text
+    assert "| Automatic (runs now) | 1 | 0 | 0 | 1 |" in text  # openssl, critical
+    assert "| Approve (service stops briefly) | 0 | 1 | 0 | 1 |" in text  # ollama rebuilt upstream, high
+    assert "| Approve (reboot needed afterwards) | 0 | 1 | 0 | 1 |" in text  # kernel, high
+    assert "CVE" not in text and "| no fix" not in text and "not planned" not in text
+    assert (tmp_path / "d" / "results").is_dir()
 
 
 def test_without_the_agent_no_fix_runs_automatically(tmp_path: Path) -> None:
@@ -90,7 +96,7 @@ def test_a_second_run_does_not_ask_again_and_an_approval_runs_the_fix(tmp_path: 
     first = {a.key for a in store.by_status(ActionStatus.AWAITING)}
     pipeline.run()
     assert {a.key for a in store.by_status(ActionStatus.AWAITING)} == first
-    assert "waits for an approval" in poster.texts()
+    assert "Still waiting for approval: 2" in poster.texts()
     target = store.by_status(ActionStatus.AWAITING)[0]
     approvals = Approvals(store, ("nestor",), lambda: None)
     body = json.dumps({"user_name": "nestor",

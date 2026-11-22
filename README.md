@@ -15,15 +15,25 @@ One run does these steps:
    in a separate container. See "Trivy".
 2. **Collect.** The Trivy reports go to `results/<run>/` of the data folder. `targets.tsv` lists the targets.
    A run deletes the reports of the earlier runs. The state database keeps the actions.
-3. **Candidates.** The rules in [candidates.py](src/security_scanner/candidates.py) make the fix candidates from the
-   findings with a fixed version. Each candidate has a kind, a risk and an impact. See "Risk and impact".
-4. **Plan.** The opencode agent `trivy` gets the candidates and returns declarative data: which candidates to do, the
-   packages of an apt fix, the risk, the impact and the texts. It returns no command. See "Plan".
-5. **Summary.** Mattermost gets a matrix: the number of findings for each risk and each impact.
-6. **Automatic fixes.** Mattermost gets the list of the low-impact fixes. The service runs them.
-7. **Approvals.** Mattermost gets one message with an **Approve** button for each medium-impact or high-impact
-   fix, and one message with **Approve all**. An approval has no timeout. The service runs a fix when it is
-   approved.
+3. **Exposure.** The published ports of each container, and the public host names of the reverse proxy (the
+   Caddyfile), tell how each target is reachable. They are facts for the plan.
+4. **Upstream.** For each registry image with fixes, the service asks the registry: is the same tag rebuilt, is
+   there a newer tag? Trivy scans the new image. Only an image that fixes findings gives a fix. See "Upstream".
+5. **Candidates.** The rules in [candidates.py](src/security_scanner/candidates.py) make the fix candidates from the
+   findings with a fixed version. Each candidate has a kind, a risk, an impact, and for a manual fix the exact steps.
+   See "Risk and impact".
+6. **Plan.** The opencode agent `trivy` gets the candidates and returns declarative data: the packages of an apt fix,
+   a higher risk or impact, the texts and a remark. It returns no command. See "Plan".
+7. **Summary.** Mattermost gets the number of fixes: for each way to apply them (automatic, approval, approval with
+   a reboot, manual) and each risk. Then the counts: images that wait for an upstream fix, new fixes, fixes that
+   still wait for an approval, fixes done since the last scan. One line tells what the agent changed.
+8. **Automatic fixes.** Mattermost gets the list of the low-impact fixes, with risk, impact, target and effect. The
+   service runs them.
+9. **Manual fixes.** Mattermost gets the manual fixes with exact steps: the file and the line to change, the commit,
+   the deploy command and the check. A person or a coding agent can follow them.
+10. **Approvals.** Mattermost gets one message with an **Approve** button for each medium-impact or high-impact
+    fix, and one message with **Approve all**. An approval has no timeout. The service runs a fix when it is
+    approved.
 
 The service runs a scan each day at `schedule`; `schedule: off` turns the daily scan off. `python -m security_scanner scan`
 runs one scan now.
@@ -54,15 +64,30 @@ checked values: package names, or the Compose labels of the current containers o
 | Kind | Commands |
 | --- | --- |
 | `apt_upgrade` | `apt-get update`, then `apt-get install --only-upgrade` of the packages, on the host. `NEEDRESTART_MODE=l`: no service restarts. It reports if a reboot is necessary |
-| `pull_recreate` | `docker compose pull` and `docker compose up -d --no-deps` of the services of the image, on the host. Only for an image with a moving tag, e.g. `latest` |
+| `pull_recreate` | `docker compose pull` and `docker compose up -d --no-deps` of the services of the image, on the host. Only if the registry rebuilt the same tag, and the new image fixes findings |
+| `rebuild` | `deploy.sh --pull` of the deployment project, on the host, as the user of the service: a local image with a new base image. Not for the image of this service |
 | `aio_update` | `/daily-backup.sh` of the Nextcloud AIO mastercontainer with `AUTOMATIC_UPDATES=1` |
-| `manual` | No command. The message gives the manual steps, e.g. a new pinned tag or a rebuild of a local image |
+| `manual` | No command. The message gives the exact steps: a newer patch tag, an upgrade that needs a decision, new library pins of a local image, or a reboot |
+| `waiting` | No command, no message. The registry has no image that fixes the findings yet. The summary counts it |
 
 - The host commands run in a short-lived privileged container of this image, with `nsenter` into the namespaces
   of the host.
 - With `apply_fixes: false`, each fix only reports its commands.
 - A `pull_recreate` or `aio_update` fix that is done is not proposed again for the same image.
 - A fix that waits for an approval is not proposed again. The next run lists it with **Approve all**.
+
+## Upstream
+
+For an image from a registry, with fixable findings:
+
+1. The digest of the same tag in the registry differs from the local one: Trivy scans the new digest. If it fixes
+   findings, the fix is `pull_recreate`.
+2. A newer patch tag of the same form exists, e.g. `2.11.10-alpine` for `2.11.9-alpine`: Trivy scans it. If it fixes
+   findings, the fix is `manual`, with the edit of the tag in the deployment project.
+3. Only a newer minor or major version exists: the fix is `manual`, and its first step is a decision.
+4. Else the image waits for an upstream fix.
+
+The registry gives an anonymous token. The service reads only manifests and tag lists.
 
 ## Plan
 
@@ -74,6 +99,9 @@ and the candidates as JSON. [planner.py](src/security_scanner/planner.py) has th
 - The service removes line breaks and Mattermost mentions from the texts of the agent.
 - If the agent fails, or gives no entry for a candidate, the fix waits for an approval. No fix runs automatically
   without a plan of the agent.
+- The agent cannot remove a fix. A skip becomes a remark, and the fix stays listed.
+- The agent does not write the manual steps. The rules make them from the facts.
+- `results/<run>/plan-request.txt` and `plan-reply.jsonl` keep the request and the reply, for an audit.
 
 The agent needs this definition in the opencode configuration. Each permission is `deny`, thus the agent has no
 tools. The agent must use only its own model: a fallback to another model must be off.

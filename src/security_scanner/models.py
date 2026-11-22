@@ -97,6 +97,8 @@ class Target:
     digest_ref: str = ""  # repository@sha256:..., for ScanMethod.REMOTE
     containers: tuple[str, ...] = ()
     compose: tuple[ComposeRef, ...] = ()
+    ports: tuple[str, ...] = ()  # the published ports, e.g. 0.0.0.0:4096, or "host network"
+    exposure: str = ""  # how the containers are reachable, for the planner
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,16 @@ class Finding:
     def fixable(self) -> bool:
         return self.fixed != ""
 
+    @property
+    def os_layer(self) -> bool:
+        """A package of the operating system, not a library of a language."""
+        return self.package_type in OS_PACKAGE_TYPES
+
+
+OS_PACKAGE_TYPES = frozenset({"ubuntu", "debian", "alpine", "wolfi", "chainguard", "redhat", "centos", "rocky",
+                              "alma", "amazon", "oracle", "photon", "suse", "opensuse", "opensuse.leap",
+                              "opensuse.tumbleweed", "azurelinux", "cbl-mariner", "bitnami"})
+
 
 class FixKind(Enum):
     """The fix kinds of the pipeline. Each kind has a fixed command template in the executor."""
@@ -127,7 +139,9 @@ class FixKind(Enum):
     APT_UPGRADE = "apt_upgrade"  # upgrade installed packages of the host
     PULL_RECREATE = "pull_recreate"  # pull the image tag again and create its Compose services again
     AIO_UPDATE = "aio_update"  # the update procedure of the Nextcloud AIO mastercontainer
+    REBUILD = "rebuild"  # build a local image again with a new base image, and deploy it
     MANUAL = "manual"  # no command: a person does the steps
+    WAITING = "waiting"  # no fix is available upstream yet; nothing to do
 
 
 @dataclass(frozen=True)
@@ -143,6 +157,8 @@ class Candidate:
     impact: Impact
     reason: str  # why the impact has this value
     default_summary: str
+    steps: tuple[str, ...] = ()  # the manual steps, exact commands where possible
+    facts: tuple[str, ...] = ()  # facts for the planner, e.g. "the same tag was rebuilt upstream"
 
 
 class ActionStatus(Enum):
@@ -173,6 +189,7 @@ class FixAction:
     manual_steps: tuple[str, ...]
     finding_keys: tuple[str, ...]
     status: ActionStatus = ActionStatus.PLANNED
+    remark: str = ""  # a remark of the planner, e.g. that the fix has little value
     token: str = ""
     approved_by: str = ""
     result: str = ""

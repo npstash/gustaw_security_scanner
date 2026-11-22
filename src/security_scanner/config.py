@@ -74,6 +74,31 @@ class DockerSettings:
 
 
 @dataclass(frozen=True)
+class LocalImage:
+    """A local image: the folder of its project in the workspace and its folder in the deployment project."""
+
+    project_folder: str  # e.g. projects/gustaw/gustaw_agent_broker
+    deploy_folder: str  # e.g. gustaw_agent_broker
+
+
+@dataclass(frozen=True)
+class DeploymentSettings:
+    """The deployment project of the host. The manual steps and the rebuild fixes use it."""
+
+    workspace_folder: str  # the deployment project in the workspace, e.g. projects/deployment_nuc15
+    host_clone: str  # the clone on the host, e.g. /home/<user>/repos/deployment_<host>
+    host_home: str  # HOME of the user that deploys
+    host_name: str  # the name of the host in the steps, e.g. nuc15
+    local_images: dict[str, LocalImage]  # the image repository, e.g. agent_broker
+
+
+@dataclass(frozen=True)
+class ExposureSettings:
+    caddy_container: str  # empty: no reverse proxy
+    caddyfile: str  # the path of the Caddyfile in the container
+
+
+@dataclass(frozen=True)
 class Settings:
     schedule: tuple[int, int] | None  # hour, minute in the local time of the host; None: no daily scan
     apply_fixes: bool  # false: the executor only reports the commands
@@ -85,6 +110,8 @@ class Settings:
     trivy: TrivySettings
     opencode: OpencodeSettings
     docker: DockerSettings
+    deployment: DeploymentSettings
+    exposure: ExposureSettings
     credentials: dict[str, object]
 
 
@@ -106,6 +133,15 @@ def parse(raw: object) -> Settings:
         trivy = as_dict(root.get("trivy"), "trivy")
         oc = as_dict(root.get("opencode", {}), "opencode")
         docker = as_dict(root.get("docker", {}), "docker")
+        deployment = as_dict(root.get("deployment"), "deployment")
+        exposure = as_dict(root.get("exposure", {}), "exposure")
+        local_images: dict[str, LocalImage] = {}
+        for name, raw_image in as_dict(deployment.get("local_images", {}), "deployment.local_images").items():
+            image = as_dict(raw_image, f"deployment.local_images.{name}")
+            local_images[name] = LocalImage(
+                project_folder=as_str(image.get("project_folder"), f"deployment.local_images.{name}.project_folder"),
+                deploy_folder=as_str(image.get("deploy_folder"), f"deployment.local_images.{name}.deploy_folder"),
+            )
         hidden = tuple(str_list(trivy.get("hidden_paths", []), "trivy.hidden_paths"))
         for path in hidden:
             if not _PATH.match(path) or path == "/":
@@ -142,10 +178,24 @@ def parse(raw: object) -> Settings:
                 aio_image_prefix=as_str(docker.get("aio_image_prefix", "ghcr.io/nextcloud-releases/"),
                                         "docker.aio_image_prefix"),
             ),
+            deployment=DeploymentSettings(
+                workspace_folder=as_str(deployment.get("workspace_folder"), "deployment.workspace_folder"),
+                host_clone=as_str(deployment.get("host_clone"), "deployment.host_clone"),
+                host_home=as_str(deployment.get("host_home"), "deployment.host_home"),
+                host_name=as_str(deployment.get("host_name", "the host"), "deployment.host_name"),
+                local_images=local_images,
+            ),
+            exposure=ExposureSettings(
+                caddy_container=as_str(exposure.get("caddy_container", ""), "exposure.caddy_container"),
+                caddyfile=as_str(exposure.get("caddyfile", "/etc/caddy/Caddyfile"), "exposure.caddyfile"),
+            ),
             credentials=as_dict(root.get("credentials"), "credentials"),
         )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
+    for path in (settings.deployment.host_clone, settings.deployment.host_home):
+        if not _PATH.match(path):
+            raise ConfigError(f"deployment: not a valid absolute path: {path!r}")
     if not _DIGEST.search(settings.trivy.image):
         raise ConfigError("trivy.image: pin the image with its digest, e.g. aquasec/trivy:0.76.2@sha256:...")
     return settings

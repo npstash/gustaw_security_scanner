@@ -5,7 +5,6 @@ import logging
 import secrets
 import shutil
 import uuid
-from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -14,14 +13,16 @@ from .config import Folders, Settings
 from .executor import Executor
 from .inventory import InventoryError, collect
 from .lock import HostLock
-from .mattermost import (NO_FIX, NOT_PLANNED, Matrix, PostError, Poster, approval_message, approve_all_message,
-                         auto_message, manual_message, result_message, summary_message)
-from .models import (ActionStatus, Finding, FixAction, FixKind, Impact, ScanMethod, Target, TargetKind,
-                     finding_key)
+from .exposure import annotate
+from .mattermost import (PostError, Poster, Summary, approval_message, approve_all_message, auto_message,
+                         manual_message, result_message, summary_message)
+from .models import ActionStatus, Finding, FixAction, FixKind, Impact, ScanMethod, Target, TargetKind
 from .planner import OpencodePlanner, Plan
+from .registry import Registry
 from .runner import CommandRunner
 from .store import Store
 from .trivy import TrivyScanner
+from .upstream import ImageUpdate, UpstreamChecker
 
 log = logging.getLogger(__name__)
 PENDING = (ActionStatus.AWAITING, ActionStatus.APPROVED, ActionStatus.RUNNING)
@@ -31,7 +32,7 @@ DRY_RUN = "dry run"  # the start of the result of a fix that changed nothing
 
 class Pipeline:
     def __init__(self, runner: CommandRunner, settings: Settings, folders: Folders, store: Store, poster: Poster,
-                 planner: OpencodePlanner, executor: Executor, lock: HostLock) -> None:
+                 planner: OpencodePlanner, executor: Executor, lock: HostLock, registry: Registry) -> None:
         self._runner = runner
         self._settings = settings
         self._folders = folders
@@ -40,6 +41,7 @@ class Pipeline:
         self._planner = planner
         self._executor = executor
         self._lock = lock
+        self._registry = registry
 
     def _post(self, payload: dict[str, object]) -> bool:
         try:
@@ -51,43 +53,52 @@ class Pipeline:
 
     def run(self) -> str:
         run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
+        previous = self._store.last_run_start(run_id)
         self._store.start_run(run_id)
         log.info("run %s starts", run_id)
+        results = self._folders.data / "results" / run_id
         with self._lock:
             targets, findings, failed, scanned = self._scan(run_id)
-        notes: list[str] = []
-        candidates = build(targets, findings, self._settings.docker)
+            targets = annotate(targets, self._runner, self._settings.exposure)
+            updates = self._upstream(targets, findings)
+        candidates = build(targets, findings, self._settings, updates)
+        summary = Summary(run_id=run_id, dry_run=not self._settings.apply_fixes, scanned=len(scanned), failed=failed)
+        summary.waiting_upstream = sum(1 for c in candidates if c.kind is FixKind.WAITING)
         fresh = []
         for candidate in candidates:
+            if candidate.kind is FixKind.WAITING:
+                continue
             last = self._store.latest_by_key(candidate.key)
             if last is not None and last.status in PENDING:
-                notes.append(f"waits for an approval since run {last.run_id}: {last.summary}")
-            elif (last is not None and last.status is ActionStatus.DONE and candidate.kind in REPEAT_AFTER_DONE
-                  and not last.result.startswith(DRY_RUN)):
-                notes.append(f"done in run {last.run_id}, no newer image: {last.summary}")
-            else:
-                fresh.append(candidate)
-        plan: Plan = self._planner.plan(run_id, fresh, targets, findings)
-        notes += list(plan.notes)
+                continue  # it waits for an approval already; the summary counts it
+            if (last is not None and last.status is ActionStatus.DONE and candidate.kind in REPEAT_AFTER_DONE
+                    and not last.result.startswith(DRY_RUN)):
+                continue  # done; the image did not change since then
+            fresh.append(candidate)
+        plan: Plan = self._planner.plan(run_id, fresh, targets, findings, results)
+        summary.notes += list(plan.notes) if not plan.ok else []
+        summary.agent = agent_changes(plan)
         actions = self._actions(run_id, plan)
 
-        severities = {a.id: _severities(a, findings) for a in actions}
         names = {t.id: t.name if t.kind is TargetKind.HOST else ", ".join(t.containers) for t in targets}
-        target_text = {a.id: "; ".join(names.get(tid, tid) for tid in a.target_ids) for a in actions}
-        matrix = self._matrix(findings, actions)
+        older = [a for a in self._store.by_status(ActionStatus.AWAITING) if a.run_id != run_id]
+        target_text = {a.id: "; ".join(names.get(tid, tid) for tid in a.target_ids) for a in [*actions, *older]}
+        for action in [*actions, *older]:
+            summary.add(action)
+        summary.new = len(actions)
+        summary.still_waiting = len(older)
+        summary.done_since = self._store.done_since(previous) if previous else 0
 
-        self._post(summary_message(run_id, matrix, scanned, failed, notes, not self._settings.apply_fixes))
+        self._post(summary_message(summary))
         auto = [a for a in actions if a.status is ActionStatus.AUTO]
-        self._post(auto_message(run_id, auto, severities, target_text))
+        self._post(auto_message(run_id, auto, target_text))
         manual = [a for a in actions if a.status is ActionStatus.MANUAL]
         if manual:
-            self._post(manual_message(run_id, manual, severities, target_text))
+            self._post(manual_message(run_id, manual, target_text))
         for action in auto:
             self._run_fix(action, (ActionStatus.AUTO,))
-        new_awaiting = [a for a in actions if a.status is ActionStatus.AWAITING]
-        for action in new_awaiting:
-            self._post(approval_message(action, severities[action.id], target_text[action.id],
-                                        self._settings.mattermost.callback_url))
+        for action in [a for a in actions if a.status is ActionStatus.AWAITING]:
+            self._post(approval_message(action, target_text[action.id], self._settings.mattermost.callback_url))
         all_awaiting = self._store.by_status(ActionStatus.AWAITING)
         if all_awaiting:
             self._post(approve_all_message(run_id, all_awaiting, self._settings.mattermost.callback_url))
@@ -95,6 +106,17 @@ class Pipeline:
         self._store.finish_run(run_id, status, f"{len(findings)} findings, {len(actions)} actions")
         log.info("run %s %s: %d findings, %d actions", run_id, status, len(findings), len(actions))
         return run_id
+
+    def _upstream(self, targets: list[Target], findings: list[Finding]) -> dict[str, ImageUpdate]:
+        """The registry check of each registry image with fixable findings (not Nextcloud AIO)."""
+        checker = UpstreamChecker(self._registry, TrivyScanner(self._runner, self._settings.trivy, self._folders))
+        with_fixes = {f.target_id for f in findings if f.fixable}
+        updates: dict[str, ImageUpdate] = {}
+        for target in targets:
+            if (target.kind is TargetKind.IMAGE and target.digest_ref and target.id in with_fixes
+                    and not target.image_ref.startswith(self._settings.docker.aio_image_prefix)):
+                updates[target.id] = checker.check(target, findings)
+        return updates
 
     def _scan(self, run_id: str) -> tuple[list[Target], list[Finding], list[str], list[str]]:
         failed: list[str] = []
@@ -130,8 +152,6 @@ class Pipeline:
     def _actions(self, run_id: str, plan: Plan) -> list[FixAction]:
         actions: list[FixAction] = []
         for fix in plan.fixes:
-            if not fix.include:
-                continue
             kind = fix.candidate.kind
             if kind is FixKind.MANUAL:
                 status = ActionStatus.MANUAL
@@ -145,27 +165,11 @@ class Pipeline:
                 summary=fix.summary, effect=fix.effect, manual_steps=fix.manual_steps,
                 finding_keys=_covered(fix.candidate.finding_keys, fix.packages, kind),
                 status=status, token=secrets.token_urlsafe(32) if status is ActionStatus.AWAITING else "",
+                remark=fix.remark,
             )
             self._store.add_action(action)
             actions.append(action)
         return actions
-
-    def _matrix(self, findings: list[Finding], actions: list[FixAction]) -> Matrix:
-        impact_of: dict[str, str] = {}
-        for action in actions:
-            for key in action.finding_keys:
-                impact_of[key] = action.impact.value
-        for pending in self._store.by_status(*PENDING):
-            for key in pending.finding_keys:
-                impact_of.setdefault(key, pending.impact.value)
-        matrix: Matrix = {}
-        for finding in findings:
-            if not finding.fixable:
-                column = NO_FIX
-            else:
-                column = impact_of.get(finding_key(finding), NOT_PLANNED)
-            matrix.setdefault(finding.risk, Counter())[column] += 1
-        return matrix
 
     def _run_fix(self, action: FixAction, old: tuple[ActionStatus, ...]) -> None:
         with self._lock:
@@ -199,11 +203,24 @@ def _covered(keys: tuple[str, ...], packages: tuple[str, ...], kind: FixKind) ->
     return tuple(key for key in keys if key.split("|")[1] in chosen)
 
 
-def _severities(action: FixAction, findings: list[Finding]) -> str:
-    wanted = set(action.finding_keys)
-    counts = Counter(f.severity.upper() for f in findings if finding_key(f) in wanted)
-    order = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"]
-    return ", ".join(f"{counts[s]} {s}" for s in order if counts[s])
+def agent_changes(plan: Plan) -> list[str]:
+    """What the agent changed against the rules, in short readable lines."""
+    lines: list[str] = []
+    for fix in plan.fixes:
+        if not fix.reviewed:
+            continue
+        what = fix.summary[:60]
+        if fix.risk is not fix.candidate.risk:
+            lines.append(f"risk {fix.candidate.risk.value} → {fix.risk.value} for “{what}”")
+        if fix.impact is not fix.candidate.impact:
+            lines.append(f"impact {fix.candidate.impact.value} → {fix.impact.value} for “{what}”")
+        if fix.packages != fix.candidate.packages:
+            lines.append(f"{len(fix.packages)} of {len(fix.candidate.packages)} packages for “{what}”")
+        if fix.remark:
+            lines.append(f"remark on “{what}”: {fix.remark}")
+    if not plan.ok:
+        lines.append("no valid plan: each fix waits for an approval")
+    return lines
 
 
 def remove_old_results(folder: Path) -> None:

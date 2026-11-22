@@ -21,6 +21,7 @@ from .lock import HostLock
 from .mattermost import PostError, WebhookPoster, hook_url
 from .pipeline import Pipeline
 from .planner import OpencodePlanner
+from .registry import HttpRegistry
 from .runner import SubprocessRunner
 from .service import Service
 from .store import Store
@@ -45,7 +46,8 @@ def _build(settings: Settings, folders: Folders) -> tuple[Store, Pipeline]:
     store = Store(folders.data / "state.db")
     pipeline = Pipeline(runner, settings, folders, store, WebhookPoster(url),
                         OpencodePlanner(runner, settings.opencode),
-                        Executor(runner, settings.docker, settings.apply_fixes), HostLock(folders.data / "host.lock"))
+                        Executor(runner, settings.docker, settings.apply_fixes, settings.deployment),
+                        HostLock(folders.data / "host.lock"), HttpRegistry())
     return store, pipeline
 
 

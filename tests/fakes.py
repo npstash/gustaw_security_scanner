@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from security_scanner.config import Settings, parse
 from security_scanner.mattermost import Poster
+from security_scanner.registry import ImageName, Registry
 from security_scanner.runner import CommandResult, CommandRunner
 
 Reply = Callable[[list[str], str | None], CommandResult]
@@ -58,6 +59,13 @@ def settings(apply: bool = False) -> Settings:
         "mattermost": {"base_url": "http://mattermost:8065",
                        "callback_url": "http://security_scanner:8080/mattermost/action"},
         "trivy": {"image": DIGEST, "hidden_paths": ["/home", "/var/lib/docker"]},
+        "deployment": {"workspace_folder": "projects/deployment_h", "host_clone": "/home/u/repos/deployment_h",
+                       "host_home": "/home/u", "host_name": "h",
+                       "local_images": {"agent_broker": {"project_folder": "projects/gustaw/gustaw_agent_broker",
+                                                         "deploy_folder": "gustaw_agent_broker"},
+                                        "security_scanner": {"project_folder": "projects/gustaw/gustaw_security_scanner",
+                                                             "deploy_folder": "gustaw_security_scanner"}}},
+        "exposure": {"caddy_container": "caddy", "caddyfile": "/etc/caddy/Caddyfile"},
         "credentials": {"secrets": {"mattermost_hook": {"env": "HOOK"}}},
     })
 
@@ -83,3 +91,18 @@ def docker_inventory(runner: FakeRunner, containers: list[dict[str, object]],
     runner.on(["docker", "ps"], "\n".join(f"id{i}" for i in range(len(containers))))
     runner.on(["docker", "container", "inspect"], json.dumps(containers))
     runner.on(["docker", "image", "inspect"], json.dumps(images))
+
+
+class FakeRegistry(Registry):
+    """Each tag has the digest of `digests`, else `default`."""
+
+    def __init__(self, default: str, tags: list[str] | None = None, digests: dict[str, str] | None = None) -> None:
+        self.default = default
+        self.tag_list = tags or []
+        self.digests = digests or {}
+
+    def digest(self, image: ImageName, tag: str) -> str:
+        return self.digests.get(tag, self.default)
+
+    def tags(self, image: ImageName) -> list[str]:
+        return list(self.tag_list)

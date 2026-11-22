@@ -29,3 +29,17 @@
 - 20261122-27 Nestor 770a0870b1c2 The service has its own vault, vault-security_scanner; it does not mount vault-main
 - 20261122-28 Nestor 770a0870b1c2 A run deletes the Trivy reports of the earlier runs
 - 20261122-29 Nestor 770a0870b1c2 The project is the repository npstash/gustaw_security_scanner, a submodule of the workspace
+- 20261122-30 Nestor 23d6214d24a3 The summary counts the fixes for each way to apply them and each risk; it gives no number of findings
+- 20261122-31 Nestor 23d6214d24a3 Each fix shows only its risk and its impact, not the number of CVEs
+- 20261122-32 Nestor 23d6214d24a3 The agent cannot remove a fix: a skip becomes a remark
+- 20261122-33 Nestor 23d6214d24a3 The agent gets the exposure of each target as facts; no rule raises the risk of an exposed target
+- 20261122-34 Nestor 23d6214d24a3 An image whose same tag was rebuilt upstream, with fewer findings, gets a pull fix after an approval
+- 20261122-35 Nestor 23d6214d24a3 A newer patch tag of a pinned image is a manual fix with exact steps
+- 20261122-36 Nestor 23d6214d24a3 A local image with OS fixes gets a rebuild with the newest base image after an approval; new library pins are a manual fix with exact steps
+- 20261122-37 Nestor 23d6214d24a3 A kernel fix installs the packages after an approval; the reboot stays manual
+- 20261122-38 Nestor 23d6214d24a3 The request and the reply of the agent are kept with the run, for an audit by an agent
+- 20261122-39 Nestor 23d6214d24a3 There is no daily scan until the implementation is confirmed and tested
+- 20261122-40 Opus-5.5 23d6214d24a3 The exposure comes from the published ports and the Caddyfile, read through the Docker socket
+- 20261122-41 Opus-5.5 23d6214d24a3 The rules, not the agent, make the manual steps
+- 20261122-42 Opus-5.5 23d6214d24a3 A rebuild fix runs deploy.sh of the deployment project as the user of the service; the image of the service itself gets only a manual rebuild
+- 20261122-43 Opus-5.5 23d6214d24a3 An image without a fix upstream is counted as waiting and gets no message

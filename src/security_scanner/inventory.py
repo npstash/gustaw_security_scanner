@@ -55,6 +55,7 @@ def collect(runner: CommandRunner) -> list[Target]:
         digest_ref = _matching_digest(image_ref, digests)
         names = tuple(sorted(as_str(member.get("Name"), "Name").lstrip("/") for member in members))
         compose = tuple(ref for ref in (_compose_ref(member) for member in members) if ref is not None)
+        ports = tuple(sorted({port for member in members for port in published_ports(member)}))
         target_id = _safe_id(f"image-{image_ref}")
         while target_id in used_ids:
             target_id += "-1"
@@ -69,6 +70,7 @@ def collect(runner: CommandRunner) -> list[Target]:
             digest_ref=digest_ref,
             containers=names,
             compose=compose,
+            ports=ports,
         ))
     return targets
 
@@ -103,3 +105,21 @@ def _compose_ref(container: dict[str, object]) -> ComposeRef | None:
         return None
     config_files = tuple(part for part in (files.split(",") if isinstance(files, str) else []) if part)
     return ComposeRef(project=project, service=service, working_dir=working_dir, config_files=config_files)
+
+
+def published_ports(container: dict[str, object]) -> list[str]:
+    """The ports of the container on the host, e.g. 0.0.0.0:4096, or "host network"."""
+    host_config = container.get("HostConfig")
+    if isinstance(host_config, dict) and host_config.get("NetworkMode") == "host":
+        return ["host network"]
+    settings = container.get("NetworkSettings")
+    ports = settings.get("Ports") if isinstance(settings, dict) else None
+    result: list[str] = []
+    if isinstance(ports, dict):
+        for bindings in ports.values():
+            for binding in bindings if isinstance(bindings, list) else []:
+                if isinstance(binding, dict):
+                    ip, port = binding.get("HostIp"), binding.get("HostPort")
+                    if isinstance(ip, str) and isinstance(port, str) and port:
+                        result.append(f"{ip or '0.0.0.0'}:{port}")
+    return result

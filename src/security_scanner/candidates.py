@@ -8,28 +8,25 @@ import hashlib
 import re
 from collections.abc import Iterable
 
-from .config import DockerSettings
+from .config import Settings
 from .models import Candidate, Finding, FixKind, Impact, Risk, Target, TargetKind, finding_key, max_risk
+from .registry import RegistryError, parse_reference
+from .steps import host_library_steps, kernel_steps, library_steps, rebuild_steps, tag_steps
+from .upstream import ImageUpdate
 
-OS_PACKAGE_TYPES = frozenset({"ubuntu", "debian"})
+APT_PACKAGE_TYPES = frozenset({"ubuntu", "debian"})
 KERNEL = re.compile(r"^linux(-(image|modules|headers|generic|signed|tools|cloud-tools|hwe|lowlatency)[a-z0-9.+-]*)?$")
 REBOOT = re.compile(r"^(libc6|libc-bin|systemd|dbus|dbus-daemon|dbus-system-bus-common)$")
 DOCKER_ENGINE = re.compile(r"^(docker-ce|docker\.io|docker-engine|containerd|containerd\.io|runc)$")
 PACKAGE_NAME = re.compile(r"^[a-z0-9][a-z0-9+.-]{0,99}$")
-MOVING_TAGS = frozenset({"latest", "stable", "main"})
 
 
 def _hash(parts: Iterable[str]) -> str:
     return hashlib.sha256("\n".join(sorted(parts)).encode()).hexdigest()[:12]
 
 
-def _tag(image_ref: str) -> str:
-    name = image_ref.split("@", 1)[0]
-    last = name.rsplit("/", 1)[-1]
-    return last.split(":", 1)[1] if ":" in last else "latest"
-
-
-def build(targets: list[Target], findings: list[Finding], docker: DockerSettings) -> list[Candidate]:
+def build(targets: list[Target], findings: list[Finding], settings: Settings,
+          updates: dict[str, ImageUpdate]) -> list[Candidate]:
     by_target: dict[str, list[Finding]] = {}
     for finding in findings:
         if finding.fixable:
@@ -41,11 +38,13 @@ def build(targets: list[Target], findings: list[Finding], docker: DockerSettings
         if not fixable:
             continue
         if target.kind is TargetKind.HOST:
-            result += _host_candidates(target, fixable)
-        elif target.image_ref.startswith(docker.aio_image_prefix):
+            result += _host_candidates(target, fixable, settings)
+        elif target.image_ref.startswith(settings.docker.aio_image_prefix):
             aio_targets.append(target)
+        elif not target.digest_ref:
+            result += _local_candidates(target, fixable, settings)
         else:
-            result.append(_image_candidate(target, fixable))
+            result += _registry_candidates(target, fixable, settings, updates.get(target.id))
     if aio_targets:
         aio_findings = [f for t in aio_targets for f in by_target[t.id]]
         result.append(Candidate(
@@ -62,11 +61,11 @@ def build(targets: list[Target], findings: list[Finding], docker: DockerSettings
     return result
 
 
-def _host_candidates(target: Target, fixable: list[Finding]) -> list[Candidate]:
+def _host_candidates(target: Target, fixable: list[Finding], settings: Settings) -> list[Candidate]:
     groups: dict[str, list[Finding]] = {}
     manual: list[Finding] = []
     for finding in fixable:
-        if finding.package_type not in OS_PACKAGE_TYPES or not PACKAGE_NAME.match(finding.package):
+        if finding.package_type not in APT_PACKAGE_TYPES or not PACKAGE_NAME.match(finding.package):
             manual.append(finding)
         elif KERNEL.match(finding.package) or REBOOT.match(finding.package):
             groups.setdefault("reboot", []).append(finding)
@@ -96,6 +95,7 @@ def _host_candidates(target: Target, fixable: list[Finding]) -> list[Candidate]:
             impact=impact,
             reason=reason,
             default_summary=f"{summary}: {', '.join(packages[:8])}{' …' if len(packages) > 8 else ''}",
+            steps=kernel_steps(settings.deployment) if group == "reboot" else (),
         ))
     if manual:
         packages = tuple(sorted({f.package for f in manual}))
@@ -109,34 +109,108 @@ def _host_candidates(target: Target, fixable: list[Finding]) -> list[Candidate]:
             impact=Impact.HIGH,
             reason="These packages are not from apt. The pipeline has no automatic fix for them.",
             default_summary=f"Update the non-apt packages on the host: {', '.join(packages[:8])}",
+            steps=host_library_steps(manual, settings.deployment),
         ))
     return result
 
 
-def _image_candidate(target: Target, fixable: list[Finding]) -> Candidate:
-    risk: Risk = max_risk(*(f.risk for f in fixable))
-    keys = tuple(finding_key(f) for f in fixable)
+def _repository(image_ref: str) -> str:
+    try:
+        return parse_reference(image_ref).name.rsplit("/", 1)[-1]
+    except RegistryError:
+        return ""
+
+
+def _local_candidates(target: Target, fixable: list[Finding], settings: Settings) -> list[Candidate]:
+    """A local build: OS packages need a new base image; libraries need new pins in the project."""
+    name = _repository(target.image_ref)
+    local = settings.deployment.local_images.get(name)
+    is_self = name == _repository(settings.docker.self_image)
     containers = ", ".join(target.containers)
-    if not target.digest_ref:
-        return Candidate(
-            key=f"manual:{target.id}:rebuild:{target.image_id[-12:]}",
-            kind=FixKind.MANUAL, target_ids=(target.id,), packages=(), finding_keys=keys, risk=risk,
-            impact=Impact.HIGH,
-            reason="The image is a local build. A new build needs a change of the project and its deploy.sh.",
-            default_summary=f"Rebuild the local image {target.image_ref} ({containers})",
-        )
-    if _tag(target.image_ref) in MOVING_TAGS and target.compose:
-        return Candidate(
-            key=f"pull_recreate:{target.id}:{target.image_id[-12:]}",
-            kind=FixKind.PULL_RECREATE, target_ids=(target.id,), packages=(), finding_keys=keys, risk=risk,
-            impact=Impact.MEDIUM,
-            reason=f"The pull and the new container stop {containers} for a time.",
-            default_summary=f"Pull {target.image_ref} again and create {containers} again",
-        )
-    return Candidate(
-        key=f"manual:{target.id}:tag:{target.image_id[-12:]}",
-        kind=FixKind.MANUAL, target_ids=(target.id,), packages=(), finding_keys=keys, risk=risk,
-        impact=Impact.HIGH,
-        reason="The image tag is pinned. A newer tag needs a change of the deployment project.",
-        default_summary=f"Raise the pinned tag of {target.image_ref} ({containers})",
-    )
+    result: list[Candidate] = []
+    os_findings = [f for f in fixable if f.os_layer]
+    lib_findings = [f for f in fixable if not f.os_layer]
+    if os_findings:
+        keys = tuple(finding_key(f) for f in os_findings)
+        risk = max_risk(*(f.risk for f in os_findings))
+        steps = rebuild_steps(target, local, settings.deployment) if local is not None else ()
+        if local is not None and not is_self:
+            result.append(Candidate(
+                key=f"rebuild:{target.id}:{target.image_id[-12:]}", kind=FixKind.REBUILD, target_ids=(target.id,),
+                packages=(), finding_keys=keys, risk=risk, impact=Impact.MEDIUM,
+                reason=f"The new image replaces {containers}: the service stops for a moment.",
+                default_summary=f"Build {target.image_ref} again with the newest base image ({containers})",
+                steps=steps, facts=("the OS packages of the base image have fixes",),
+            ))
+        else:
+            why = ("The service would stop its own fix." if is_self
+                   else "The image is not in deployment.local_images of the configuration.")
+            result.append(Candidate(
+                key=f"manual:{target.id}:rebuild:{target.image_id[-12:]}", kind=FixKind.MANUAL,
+                target_ids=(target.id,), packages=(), finding_keys=keys, risk=risk, impact=Impact.HIGH,
+                reason=why, default_summary=f"Build {target.image_ref} again with the newest base image",
+                steps=steps,
+            ))
+    if lib_findings:
+        result.append(Candidate(
+            key=f"manual:{target.id}:libraries:{_hash(f'{f.package}={f.fixed}' for f in lib_findings)}",
+            kind=FixKind.MANUAL, target_ids=(target.id,), packages=(),
+            finding_keys=tuple(finding_key(f) for f in lib_findings),
+            risk=max_risk(*(f.risk for f in lib_findings)), impact=Impact.HIGH,
+            reason="The libraries are pinned in the project: new pins are a change of the code.",
+            default_summary=f"Raise the pinned libraries of {target.image_ref}",
+            steps=library_steps(target, lib_findings, local, settings.deployment) if local is not None else (),
+        ))
+    return result
+
+
+def _registry_candidates(target: Target, fixable: list[Finding], settings: Settings,
+                         update: ImageUpdate | None) -> list[Candidate]:
+    """An image from a registry: a pull of the rebuilt tag, a newer tag, or nothing yet."""
+    containers = ", ".join(target.containers)
+    ids = {(f.package, f.vuln_id): f for f in fixable}
+    result: list[Candidate] = []
+    covered: set[tuple[str, str]] = set()
+    if update is not None and update.rebuilt and target.compose:
+        fixed = [ids[i] for i in sorted(update.rebuilt_fixes) if i in ids]
+        covered |= update.rebuilt_fixes
+        result.append(Candidate(
+            key=f"pull_recreate:{target.id}:{update.rebuilt[7:19]}", kind=FixKind.PULL_RECREATE,
+            target_ids=(target.id,), packages=(), finding_keys=tuple(finding_key(f) for f in fixed),
+            risk=max_risk(*(f.risk for f in fixed)), impact=Impact.MEDIUM,
+            reason=f"The pull and the new container stop {containers} for a moment.",
+            default_summary=f"Pull the rebuilt {target.image_ref} and create {containers} again",
+            facts=(f"the same tag was rebuilt upstream; the new image fixes {len(fixed)} of {len(ids)} findings",),
+        ))
+    rest = [f for key, f in ids.items() if key not in covered]
+    if not rest:
+        return result
+    if update is not None and update.image is not None and update.patch_tag and update.patch_fixes - covered:
+        fixed = [ids[i] for i in sorted(update.patch_fixes - covered) if i in ids]
+        result.append(Candidate(
+            key=f"manual:{target.id}:tag:{update.patch_tag}", kind=FixKind.MANUAL, target_ids=(target.id,),
+            packages=(), finding_keys=tuple(finding_key(f) for f in fixed), risk=max_risk(*(f.risk for f in fixed)),
+            impact=Impact.HIGH, reason="A new tag is a change of the deployment project.",
+            default_summary=f"Raise {target.image_ref} to {update.patch_tag} ({containers})",
+            steps=tag_steps(target, update.image, update.patch_tag, settings.deployment, minor=False),
+            facts=(f"newer patch tag {update.patch_tag} fixes {len(fixed)} findings",),
+        ))
+        return result
+    if update is not None and update.image is not None and update.other_tag:
+        result.append(Candidate(
+            key=f"manual:{target.id}:upgrade:{update.other_tag}", kind=FixKind.MANUAL, target_ids=(target.id,),
+            packages=(), finding_keys=tuple(finding_key(f) for f in rest), risk=max_risk(*(f.risk for f in rest)),
+            impact=Impact.HIGH, reason="No patch fixes the findings. A minor or major upgrade needs a decision.",
+            default_summary=f"Decide on an upgrade of {target.image_ref} to {update.other_tag} ({containers})",
+            steps=tag_steps(target, update.image, update.other_tag, settings.deployment, minor=True),
+            facts=(f"no patch fix; newer version {update.other_tag} is not scanned",),
+        ))
+        return result
+    reason = f"The registry could not be read: {update.error}" if update is not None and update.error \
+        else "The registry has no image that fixes the findings yet."
+    result.append(Candidate(
+        key=f"waiting:{target.id}:{target.image_id[-12:]}", kind=FixKind.WAITING, target_ids=(target.id,),
+        packages=(), finding_keys=tuple(finding_key(f) for f in rest), risk=max_risk(*(f.risk for f in rest)),
+        impact=Impact.LOW, reason=reason, default_summary=f"Wait for an upstream fix of {target.image_ref}",
+    ))
+    return result

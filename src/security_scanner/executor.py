@@ -6,11 +6,12 @@ host (PID 1). This needs the Docker socket, which gives root on the host in any 
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass
 
 from .candidates import PACKAGE_NAME
-from .config import DockerSettings
+from .config import DeploymentSettings, DockerSettings
 from .inventory import collect
 from .models import FixAction, FixKind, Target
 from .runner import CommandRunner
@@ -38,7 +39,11 @@ class Step:
     def display(self) -> str:
         """The command for a report. A host command shows only the command after the nsenter wrapper."""
         if "nsenter" in self.argv and "--" in self.argv:
-            inner = self.argv[self.argv.index("--") + 1:]
+            inner = list(self.argv[self.argv.index("--") + 1:])
+            if inner[:1] == ["setpriv"] and "env" in inner:
+                uid = next((a.split("=", 1)[1] for a in inner if a.startswith("--reuid=")), "?")
+                rest = [a for a in inner[inner.index("env") + 1:] if not a.startswith("HOME=")]
+                return f"on host (user {uid}): " + " ".join(rest)
             return "on host (root): " + " ".join(inner)
         return " ".join(self.argv)
 
@@ -50,10 +55,12 @@ class Outcome:
 
 
 class Executor:
-    def __init__(self, runner: CommandRunner, docker: DockerSettings, apply: bool) -> None:
+    def __init__(self, runner: CommandRunner, docker: DockerSettings, apply: bool,
+                 deployment: DeploymentSettings | None = None) -> None:
         self._runner = runner
         self._docker = docker
         self._apply = apply
+        self._deployment = deployment
 
     def host(self, action: FixAction, command: list[str]) -> list[str]:
         """A command in the namespaces of the host, as root."""
@@ -100,6 +107,29 @@ class Executor:
                     result.append(Step(tuple(self.host(action, [*base, "pull", *names])), 3600))
                     result.append(Step(tuple(self.host(action, [*base, "up", "-d", "--no-deps", *names])), 1800))
             return result
+        if action.kind is FixKind.REBUILD:
+            d = self._deployment
+            if d is None:
+                raise FixError("no deployment settings")
+            by_id = {t.id: t for t in targets}
+            result_steps: list[Step] = []
+            for target_id in action.target_ids:
+                target = by_id.get(target_id)
+                if target is None:
+                    raise FixError(f"the target {target_id} has no container now")
+                name = target.image_ref.split("@", 1)[0].split(":", 1)[0].rsplit("/", 1)[-1]
+                local = d.local_images.get(name)
+                if local is None or not SAFE_NAME.match(local.deploy_folder):
+                    raise FixError(f"no deployment folder for the image {name!r}")
+                for path in (d.host_clone, d.host_home):
+                    if not SAFE_PATH.match(path) or ".." in path:
+                        raise FixError(f"not a valid path: {path!r}")
+                # As the user of the service, not as root: deploy.sh refuses root.
+                result_steps.append(Step(tuple(self.host(action, [
+                    "setpriv", f"--reuid={os.getuid()}", f"--regid={os.getgid()}", "--init-groups",
+                    "env", f"HOME={d.host_home}", f"{d.host_clone}/{local.deploy_folder}/deploy.sh", "--pull"])),
+                    3600))
+            return result_steps
         if action.kind is FixKind.AIO_UPDATE:
             name = self._docker.aio_mastercontainer
             if not SAFE_NAME.match(name):
@@ -111,7 +141,8 @@ class Executor:
 
     def run(self, action: FixAction) -> Outcome:
         try:
-            targets = collect(self._runner) if action.kind is FixKind.PULL_RECREATE else []
+            needs_targets = action.kind in (FixKind.PULL_RECREATE, FixKind.REBUILD)
+            targets = collect(self._runner) if needs_targets else []
             steps = self.steps(action, targets)
         except (FixError, RuntimeError, ValueError) as exc:
             return Outcome(False, f"not started: {exc}")

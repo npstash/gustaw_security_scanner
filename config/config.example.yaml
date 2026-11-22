@@ -41,6 +41,22 @@ docker:
   aio_mastercontainer: nextcloud-aio-mastercontainer
   aio_image_prefix: ghcr.io/nextcloud-releases/
 
+# The deployment project of the host. The manual steps name its files; the rebuild fixes run its deploy.sh.
+deployment:
+  workspace_folder: projects/deployment_<host>
+  host_clone: /home/<user>/repos/deployment_<host>
+  host_home: /home/<user>
+  host_name: <host>
+  # The local images: the repository name of the image, its project in the workspace, its folder in the deployment
+  # project. A local image that is not here gets only manual fixes.
+  local_images:
+    <image>: {project_folder: projects/<group>/<project>, deploy_folder: <project>}
+
+# How the containers are reachable: the reverse proxy gives the public host names. Empty: only the ports count.
+exposure:
+  caddy_container: caddy
+  caddyfile: /etc/caddy/Caddyfile
+
 log_level: INFO
 
 # The secrets (rule credentials-from-vault). Without `vault`, the secrets come from the environment.

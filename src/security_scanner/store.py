@@ -53,6 +53,21 @@ class Store:
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(actions)").fetchall()}
+        if "remark" not in columns:
+            self._db.execute("ALTER TABLE actions ADD COLUMN remark TEXT NOT NULL DEFAULT ''")
+
+    def last_run_start(self, before: str) -> str:
+        """The start of the newest run before the run `before`, or an empty string."""
+        with self._lock:
+            row = self._db.execute("SELECT started FROM runs WHERE id < ? ORDER BY id DESC LIMIT 1", (before,)).fetchone()
+        return str(row[0]) if row is not None else ""
+
+    def done_since(self, since: str) -> int:
+        with self._lock:
+            row = self._db.execute("SELECT COUNT(*) FROM actions WHERE status = 'done' AND updated >= ?"
+                                   " AND result NOT LIKE 'dry run%'", (since,)).fetchone()
+        return int(row[0]) if row is not None else 0
 
     def start_run(self, run_id: str) -> None:
         with self._lock:
@@ -67,12 +82,12 @@ class Store:
         with self._lock:
             self._db.execute(
                 "INSERT INTO actions(id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect,"
-                " manual_steps, finding_keys, status, token, approved_by, result, updated)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " manual_steps, finding_keys, status, token, approved_by, result, updated, remark)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (action.id, action.run_id, action.key, action.kind.value, json.dumps(list(action.target_ids)),
                  json.dumps(list(action.packages)), action.risk.value, action.impact.value, action.summary,
                  action.effect, json.dumps(list(action.manual_steps)), json.dumps(list(action.finding_keys)),
-                 action.status.value, action.token, action.approved_by, action.result, now()))
+                 action.status.value, action.token, action.approved_by, action.result, now(), action.remark))
 
     def get(self, action_id: str) -> FixAction | None:
         with self._lock:
@@ -111,12 +126,12 @@ class Store:
 
 
 _COLUMNS = ("id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect, manual_steps, finding_keys,"
-            " status, token, approved_by, result")
+            " status, token, approved_by, result, remark")
 
 
 def _action(row: tuple[str, ...]) -> FixAction:
     (action_id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect, steps, findings, status,
-     token, approved_by, result) = row
+     token, approved_by, result, remark) = row
     return FixAction(
         id=action_id, run_id=run_id, key=key, kind=FixKind(kind),
         target_ids=tuple(str_list(json.loads(target_ids), "target_ids")),
@@ -124,5 +139,5 @@ def _action(row: tuple[str, ...]) -> FixAction:
         risk=Risk(risk), impact=Impact(impact), summary=summary, effect=effect,
         manual_steps=tuple(str_list(json.loads(steps), "manual_steps")),
         finding_keys=tuple(str_list(json.loads(findings), "finding_keys")),
-        status=ActionStatus(status), token=token, approved_by=approved_by, result=result,
+        status=ActionStatus(status), token=token, approved_by=approved_by, result=result, remark=remark,
     )
