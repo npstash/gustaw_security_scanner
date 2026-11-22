@@ -46,3 +46,4 @@
 - 20261122-44 Nestor ae278d05edee The planner is an agent of the Agent Broker; the service never uses opencode directly
 - 20261122-45 Nestor ae278d05edee Each batch of the plan is one broker session with the model, the effort and only web tools (WebSearch, WebFetch); the agent can research a vulnerability
 - 20261122-46 Opus-5.5 ae278d05edee The service reads the login of the broker from its own vault; the session is deleted after the reply
+- 20261122-47 Nestor 00706f9800ce planner.models lists the models that the scanner can use, and planner.model is the default; the default is sonnet

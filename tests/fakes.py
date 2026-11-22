@@ -67,7 +67,7 @@ def settings(apply: bool = False) -> Settings:
                                         "security_scanner": {"project_folder": "projects/gustaw/gustaw_security_scanner",
                                                              "deploy_folder": "gustaw_security_scanner"}}},
         "exposure": {"caddy_container": "caddy", "caddyfile": "/etc/caddy/Caddyfile"},
-        "planner": {"url": "https://h:38443", "agent": "claude", "model": "opus", "allow_tools": ["WebSearch", "WebFetch"]},
+        "planner": {"url": "https://h:38443", "agent": "claude", "model": "opus", "models": ["opus", "sonnet"], "allow_tools": ["WebSearch", "WebFetch"]},
         "credentials": {"secrets": {"mattermost_hook": {"env": "HOOK"}}},
     })
 

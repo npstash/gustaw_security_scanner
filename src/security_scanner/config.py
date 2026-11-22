@@ -58,7 +58,8 @@ class PlannerSettings:
 
     url: str  # e.g. https://<host>:38443
     agent: str  # the agent of the broker, e.g. claude
-    model: str  # a model ID of GET /models of the agent
+    model: str  # the default model: one of `models`
+    models: tuple[str, ...]  # the models that the scanner can use: model IDs of GET /models of the agent
     effort: str | None  # an effort of GET /efforts; None: the default of the agent
     allow_tools: tuple[str, ...]  # the only tools of the session, by the tool names of the agent
     workspace: str  # the workspace of the sessions at the agent
@@ -177,6 +178,7 @@ def parse(raw: object) -> Settings:
                 url=as_str(pl.get("url"), "planner.url"),
                 agent=as_str(pl.get("agent", "claude"), "planner.agent"),
                 model=as_str(pl.get("model"), "planner.model"),
+                models=tuple(str_list(pl.get("models", [pl.get("model")]), "planner.models")),
                 effort=as_str(pl["effort"], "planner.effort") if pl.get("effort") is not None else None,
                 allow_tools=tuple(str_list(pl.get("allow_tools", []), "planner.allow_tools")),
                 workspace=as_str(pl.get("workspace", "security_scanner"), "planner.workspace"),
@@ -205,6 +207,8 @@ def parse(raw: object) -> Settings:
         )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
+    if settings.planner.model not in settings.planner.models:
+        raise ConfigError(f"planner.model: {settings.planner.model} is not in planner.models")
     for path in (settings.deployment.host_clone, settings.deployment.host_home):
         if not _PATH.match(path):
             raise ConfigError(f"deployment: not a valid absolute path: {path!r}")

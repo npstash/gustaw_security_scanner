@@ -139,3 +139,6 @@ def test_example_configuration_needs_a_digest() -> None:
     assert parse(raw).schedule == (22, 0)
     raw["schedule"] = "off"
     assert parse(raw).schedule is None
+    raw["planner"]["models"], raw["planner"]["model"] = ["sonnet", "opus"], "haiku"
+    with pytest.raises(ConfigError, match="planner.model"):
+        parse(raw)

@@ -91,7 +91,8 @@ The registry gives an anonymous token. The service reads only manifests and tag 
 
 ## Plan
 
-An agent of the Agent Broker makes the plan, e.g. the agent `claude` with the model `opus`. Each batch of candidates is
+An agent of the Agent Broker makes the plan, e.g. the agent `claude`. `planner.models` lists the models that the
+scanner can use; `planner.model` is the default. `scan --model <ID>` uses another listed model for one run. Each batch of candidates is
 one session: the service creates it with the model, the effort and the tools of `planner`, sends one command, reads
 the reply, and deletes the session. The message holds the instructions and the candidates as JSON.
 [planner.py](src/security_scanner/planner.py) has the instructions.

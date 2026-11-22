@@ -41,7 +41,9 @@ For each candidate, return one entry:
   exposed service).
 - "impact": "low", "medium" or "high". low: automatic, no interruption of a service. medium: a service, e.g.
   Nextcloud or a service that Nextcloud needs, stops for a time. high: a reboot or a manual step is necessary.
-- "summary": one sentence, at most 200 characters.
+- "summary": one sentence, at most 200 characters. Start with a verb, and say what the fix does, e.g. "Upgrade
+  openssl on the host" or "Pull the rebuilt ollama image and create the container again". Do not describe the
+  problem in the summary.
 - "effect": what the fix does to the system, at most 300 characters.
 
 The pipeline uses the higher value of your risk and its own risk, and the same for the impact. The texts of the

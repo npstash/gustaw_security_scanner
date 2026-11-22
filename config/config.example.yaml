@@ -35,7 +35,9 @@ trivy:
 planner:
   url: https://<host>:38443
   agent: claude
-  model: <model of GET /models>
+  # The models that the scanner can use (model IDs of GET /models of the agent), and the default.
+  models: [<model>, <model>]
+  model: <model>
   effort: medium              # optional; without it: the default effort of the agent
   allow_tools: [WebSearch, WebFetch]
   workspace: security_scanner
