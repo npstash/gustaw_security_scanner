@@ -9,3 +9,6 @@
 ../../../vaults/vault-security_scanner
 ../vaults/vault-security_scanner
 ../vault-security_scanner
+
+[gustaw_agent_broker]
+../gustaw_agent_broker

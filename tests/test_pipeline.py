@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fakes import FakePoster, FakeRegistry, FakeRunner, container, docker_inventory, settings, trivy_report
+from fakes import FakeAsker, FakePoster, FakeRegistry, FakeRunner, container, docker_inventory, settings, trivy_report
 
 from security_scanner.approvals import Approvals
 from security_scanner.config import Folders
@@ -12,19 +12,16 @@ from security_scanner.executor import Executor
 from security_scanner.lock import HostLock
 from security_scanner.models import ActionStatus, FixKind
 from security_scanner.pipeline import Pipeline
-from security_scanner.planner import OpencodePlanner
+from security_scanner.planner import PlanError, Planner
 from security_scanner.runner import CommandResult
 from security_scanner.store import Store
 
 
-def agent_reply(argv: list[str], stdin: str | None) -> CommandResult:
+def agent_reply(text: str) -> str:
     """The fake agent: it includes each candidate and keeps the rule values."""
-    assert stdin is not None
-    data = json.loads(stdin[stdin.index('{\n "candidates"'):])
-    fixes = [{"candidate": c["key"], "include": True, "summary": f"fix {c['kind']}", "effect": "e",
-              "manual_steps": []} for c in data["candidates"]]
-    event = {"type": "text", "part": {"text": json.dumps({"fixes": fixes})}}
-    return CommandResult(tuple(argv), 0, json.dumps(event) + "\n", "")
+    data = json.loads(text[text.index('{\n "candidates"'):])
+    fixes = [{"candidate": c["key"], "summary": f"fix {c['kind']}", "effect": "e"} for c in data["candidates"]]
+    return json.dumps({"fixes": fixes})
 
 
 def make(tmp_path: Path, agent_ok: bool = True) -> tuple[Pipeline, Store, FakePoster, FakeRunner]:
@@ -41,15 +38,12 @@ def make(tmp_path: Path, agent_ok: bool = True) -> tuple[Pipeline, Store, FakePo
         return CommandResult(tuple(argv), 0, host if "rootfs" in argv else image, "")
 
     runner.on_call(["docker", "run", "--rm", "--read-only"], trivy)
-    if agent_ok:
-        runner.on_call(["docker", "exec", "-i", "opencode"], agent_reply)
-    else:
-        runner.on(["docker", "exec", "-i", "opencode"], "", returncode=1)
+    asker = FakeAsker(answer=agent_reply) if agent_ok else FakeAsker(*[PlanError("down")] * 10)
     conf = settings(apply=False)
     folders = Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k", "/hc")
     store = Store(folders.data / "state.db")
     poster = FakePoster()
-    pipeline = Pipeline(runner, conf, folders, store, poster, OpencodePlanner(runner, conf.opencode),
+    pipeline = Pipeline(runner, conf, folders, store, poster, Planner(asker),
                         Executor(runner, conf.docker, conf.apply_fixes), HostLock(tmp_path / "host.lock"),
                         FakeRegistry("sha256:" + "2" * 64))
     return pipeline, store, poster, runner

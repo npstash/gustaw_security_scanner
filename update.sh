@@ -8,6 +8,8 @@
 set -euo pipefail
 
 SERVICE="security_scanner"
+BROKER="gustaw_agent_broker"
+BROKER_CLIENT="components/client"
 
 main() {
     local dry=0 up=1 pull=0 project step=0
@@ -44,17 +46,25 @@ main() {
     note "pull the branch $branch"
     act git -C "$project" pull --ff-only
 
-    # 3. Build the image from the committed code, not from the work tree.
+    # 3. The Agent Broker: its client library goes into the image. dependencies.txt finds its clone.
+    local broker_dir
+    broker_dir="$(python3 "$project/src/security_scanner/dependencies.py" "$BROKER" "$project")" \
+        || fail "the dependency $BROKER is missing. Clone it next to the project."
+    printf 'update: dependency %s: %s\n' "$BROKER" "$broker_dir"
+
+    # 4. Build the image from the committed code, not from the work tree.
     local commit context="$project/.local_assets/build"
     commit="$(git_ rev-parse --short=12 HEAD)"
     note "build the image $SERVICE:$commit from the committed code"
     act rm -rf "$context"
-    act mkdir -p "$context/opt/gustaw/security_scanner"
+    act mkdir -p "$context/opt/gustaw/security_scanner" "$context/opt/gustaw/$BROKER"
     if [[ $dry -eq 1 ]]; then
         printf 'update: would run: git archive HEAD of the project into %s\n' "$context/opt/gustaw/security_scanner"
+        printf 'update: would run: git archive HEAD %s of %s\n' "$BROKER_CLIENT" "$broker_dir"
     else
         # HEAD:<prefix>: only this project, also if it is a folder of a larger repository.
         git_ archive "HEAD:$(git_ rev-parse --show-prefix)" | tar -x -C "$context/opt/gustaw/security_scanner"
+        git -C "$broker_dir" archive HEAD "$BROKER_CLIENT" | tar -x -C "$context/opt/gustaw/$BROKER"
         # One fixed time for all files: Docker then reuses the layers of files that did not change.
         find "$context" -exec touch -h -d @0 {} +
     fi
@@ -64,11 +74,11 @@ main() {
         --build-arg "SECURITY_SCANNER_COMMIT=$commit" \
         -f "$context/opt/gustaw/security_scanner/Dockerfile" "$context"
 
-    # 4. The host folders, the deploy folder and .env.
+    # 5. The host folders, the deploy folder and .env.
     note "prepare the deploy folder"
     "$project/prepare.sh" "${prepare_args[@]}" || fail "prepare.sh failed"
 
-    # 5. Create the container again from the new image.
+    # 6. Create the container again from the new image.
     if [[ $up -eq 0 ]]; then
         note "skip docker compose up -d (--no-up)"
         return 0

@@ -31,10 +31,16 @@ trivy:
   # The host folders that Trivy does not see. They hold secrets, or the data of the containers.
   hidden_paths: [/home, /root, /mnt, /media, /var/lib/docker, /proc, /sys, /run]
 
-opencode:
-  container: opencode
-  agent: trivy
-  timeout_seconds: 900
+# The planner agent through the Agent Broker. Each batch of candidates is one session with only these tools.
+planner:
+  url: https://<host>:38443
+  agent: claude
+  model: <model of GET /models>
+  effort: medium              # optional; without it: the default effort of the agent
+  allow_tools: [WebSearch, WebFetch]
+  workspace: security_scanner
+  batch: 5
+  timeout_seconds: 1800
 
 docker:
   self_image: security_scanner:latest
@@ -64,3 +70,5 @@ credentials:
   vault: <vault>
   secrets:
     mattermost_hook: {entry: "<vault system>", key: hook_url, env: SECURITY_SCANNER_HOOK_URL}
+    broker_username: {entry: "<vault system>", key: username, env: SECURITY_SCANNER_BROKER_USERNAME}
+    broker_password: {entry: "<vault system>", key: password, env: SECURITY_SCANNER_BROKER_PASSWORD}

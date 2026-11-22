@@ -43,3 +43,6 @@
 - 20261122-41 Opus-5.5 23d6214d24a3 The rules, not the agent, make the manual steps
 - 20261122-42 Opus-5.5 23d6214d24a3 A rebuild fix runs deploy.sh of the deployment project as the user of the service; the image of the service itself gets only a manual rebuild
 - 20261122-43 Opus-5.5 23d6214d24a3 An image without a fix upstream is counted as waiting and gets no message
+- 20261122-44 Nestor ae278d05edee The planner is an agent of the Agent Broker; the service never uses opencode directly
+- 20261122-45 Nestor ae278d05edee Each batch of the plan is one broker session with the model, the effort and only web tools (WebSearch, WebFetch); the agent can research a vulnerability
+- 20261122-46 Opus-5.5 ae278d05edee The service reads the login of the broker from its own vault; the session is deleted after the reply

@@ -4,6 +4,7 @@
 #   run.sh [args]               run the item
 set -euo pipefail
 dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$dir"     # the editable path of requirements.txt is relative to the project
 if ! cmp -s "$dir/requirements.txt" "$dir/.venv/requirements.txt" 2>/dev/null; then
     [[ -x "$dir/.venv/bin/python" ]] || python3 -m venv "$dir/.venv"
     "$dir/.venv/bin/python" -m pip install --quiet -r "$dir/requirements.txt"

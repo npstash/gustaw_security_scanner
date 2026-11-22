@@ -2,3 +2,6 @@
 PyYAML==6.0.3
 cryptography==50.0.2
 keyring==25.7.0
+# The client library of the Agent Broker: an editable install, because it finds its certificate in its folder.
+# The path is relative to this project: the workspace, a clone beside the broker, and the image (/opt/gustaw/).
+-e ../gustaw_agent_broker/components/client

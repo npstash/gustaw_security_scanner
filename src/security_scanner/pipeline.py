@@ -17,7 +17,7 @@ from .exposure import annotate
 from .mattermost import (PostError, Poster, Summary, approval_message, approve_all_message, auto_message,
                          manual_message, result_message, summary_message)
 from .models import ActionStatus, Finding, FixAction, FixKind, Impact, ScanMethod, Target, TargetKind
-from .planner import OpencodePlanner, Plan
+from .planner import Plan, Planner
 from .registry import Registry
 from .runner import CommandRunner
 from .store import Store
@@ -32,7 +32,7 @@ DRY_RUN = "dry run"  # the start of the result of a fix that changed nothing
 
 class Pipeline:
     def __init__(self, runner: CommandRunner, settings: Settings, folders: Folders, store: Store, poster: Poster,
-                 planner: OpencodePlanner, executor: Executor, lock: HostLock, registry: Registry) -> None:
+                 planner: Planner, executor: Executor, lock: HostLock, registry: Registry) -> None:
         self._runner = runner
         self._settings = settings
         self._folders = folders

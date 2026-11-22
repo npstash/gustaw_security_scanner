@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from security_scanner.config import Settings, parse
 from security_scanner.mattermost import Poster
+from security_scanner.planner import Asker, PlanError
 from security_scanner.registry import ImageName, Registry
 from security_scanner.runner import CommandResult, CommandRunner
 
@@ -66,6 +67,7 @@ def settings(apply: bool = False) -> Settings:
                                         "security_scanner": {"project_folder": "projects/gustaw/gustaw_security_scanner",
                                                              "deploy_folder": "gustaw_security_scanner"}}},
         "exposure": {"caddy_container": "caddy", "caddyfile": "/etc/caddy/Caddyfile"},
+        "planner": {"url": "https://h:38443", "agent": "claude", "model": "opus", "allow_tools": ["WebSearch", "WebFetch"]},
         "credentials": {"secrets": {"mattermost_hook": {"env": "HOOK"}}},
     })
 
@@ -106,3 +108,21 @@ class FakeRegistry(Registry):
 
     def tags(self, image: ImageName) -> list[str]:
         return list(self.tag_list)
+
+
+class FakeAsker(Asker):
+    """Gives each reply in turn. A PlanError in the list is raised. It keeps the texts it got."""
+
+    def __init__(self, *replies: str | PlanError, answer: Callable[[str], str] | None = None) -> None:
+        self.replies = list(replies)
+        self.answer = answer
+        self.texts: list[str] = []
+
+    def ask(self, title: str, text: str) -> str:
+        self.texts.append(text)
+        if self.answer is not None:
+            return self.answer(text)
+        reply = self.replies.pop(0)
+        if isinstance(reply, PlanError):
+            raise reply
+        return reply

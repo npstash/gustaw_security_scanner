@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fakes import FakeRegistry, FakeRunner, settings, trivy_report
+from fakes import FakeAsker, FakeRegistry, FakeRunner, settings, trivy_report
 
 from security_scanner.candidates import build
 from security_scanner.config import Folders
@@ -13,7 +13,7 @@ from security_scanner.exposure import caddy_sites, describe
 from security_scanner.models import (ActionStatus, ComposeRef, Finding, FixAction, FixKind, Impact, Risk, ScanMethod,
                                      Target, TargetKind)
 from security_scanner.pipeline import agent_changes
-from security_scanner.planner import OpencodePlanner, parse_plan
+from security_scanner.planner import Planner, parse_plan
 from security_scanner.registry import newer_tags, parse_reference
 from security_scanner.runner import CommandResult
 from security_scanner.store import Store
@@ -97,13 +97,11 @@ def test_rebuild_runs_deploy_sh_as_the_user(tmp_path: Path) -> None:
 
 
 def test_the_planner_keeps_its_request_and_reply(tmp_path: Path) -> None:
-    runner = FakeRunner()
-    runner.on(["docker", "exec"], json.dumps({"type": "text", "part": {"text": '{"fixes": []}'}}))
     host = Target(id="host", kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS, exposure="the Docker host")
     cands = build([host], [Finding("host", "CVE-1", "openssl", "ubuntu", "1", "2", "HIGH")], settings(), {})
-    OpencodePlanner(runner, settings().opencode).plan("r", cands, [host], [], tmp_path)
+    Planner(FakeAsker('{"fixes": []}')).plan("r", cands, [host], [], tmp_path)
     assert '"exposure": "the Docker host"' in (tmp_path / "plan-request-1.txt").read_text()
-    assert (tmp_path / "plan-reply-1-1.jsonl").read_text().startswith('{"type": "text"')
+    assert (tmp_path / "plan-reply-1-1.txt").read_text() == '{"fixes": []}'
 
 
 def test_agent_changes_are_readable() -> None:
@@ -129,19 +127,11 @@ def test_store_keeps_the_remark_and_counts_done_fixes(tmp_path: Path) -> None:
 
 
 def test_the_planner_works_in_batches_and_retries(tmp_path: Path) -> None:
-    runner = FakeRunner()
-    calls: list[int] = []
-
-    def agent(argv: list[str], stdin: str | None) -> CommandResult:
-        calls.append(1)
-        text = "not json" if len(calls) == 1 else '{"fixes": []}'
-        return CommandResult(tuple(argv), 0, json.dumps({"type": "text", "part": {"text": text}}), "")
-
-    runner.on_call(["docker", "exec"], agent)
+    asker = FakeAsker("not json", '{"fixes": []}', '{"fixes": []}')
     host = Target(id="host", kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS)
     findings = [Finding("host", f"CVE-{i}", p, "ubuntu", "1", "2", "HIGH")
                 for i, p in enumerate(["openssl", "linux-image-generic", "containerd.io"])]
     cands = build([host], findings, settings(), {})
-    plan = OpencodePlanner(runner, settings().opencode).plan("r", cands * 2, [host], findings, tmp_path)
-    assert len(calls) == 3 and plan.ok  # 6 candidates: 2 batches; the first batch needs a retry
-    assert (tmp_path / "plan-reply-1-2.jsonl").is_file() and (tmp_path / "plan-request-2.txt").is_file()
+    plan = Planner(asker).plan("r", cands * 2, [host], findings, tmp_path)
+    assert len(asker.texts) == 3 and plan.ok  # 6 candidates: 2 batches; the first batch needs a retry
+    assert (tmp_path / "plan-reply-1-2.txt").is_file() and (tmp_path / "plan-request-2.txt").is_file()

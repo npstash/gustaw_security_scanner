@@ -1,6 +1,7 @@
 # Image of the security scanner.
 # The build context is .local_assets/build/ of the project: update.sh fills it with git archive of this project
-# into opt/gustaw/security_scanner/. The image holds no secret, no vault and no part of maya-agent-kit.
+# into opt/gustaw/security_scanner/, and the client library of the Agent Broker into opt/gustaw/gustaw_agent_broker/.
+# The image holds no secret, no vault and no part of maya-agent-kit.
 # A host with a vault mounts the vault and the vault tool beside the code (compose.override.yaml of the host).
 # The image also runs the host commands of the fixes: a short-lived privileged container with nsenter.
 FROM docker:29.1.3-cli AS docker-cli

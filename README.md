@@ -1,7 +1,7 @@
 # gustaw_security_scanner
 
-The security scanner of a Docker host. It scans the host and the image of each container with Trivy. An opencode
-agent plans the fixes. The service reports to Mattermost, runs the low-impact fixes, and runs each other fix after an
+The security scanner of a Docker host. It scans the host and the image of each container with Trivy. An agent of the
+Agent Broker plans the fixes. The service reports to Mattermost, runs the low-impact fixes, and runs each other fix after an
 approval in Mattermost.
 
 The decisions are in [ADL.md](ADL.md). The files of a host are in its deployment project, e.g.
@@ -22,7 +22,7 @@ One run does these steps:
 5. **Candidates.** The rules in [candidates.py](src/security_scanner/candidates.py) make the fix candidates from the
    findings with a fixed version. Each candidate has a kind, a risk, an impact, and for a manual fix the exact steps.
    See "Risk and impact".
-6. **Plan.** The opencode agent `trivy` gets the candidates and returns declarative data: the packages of an apt fix,
+6. **Plan.** An agent of the Agent Broker gets the candidates and returns declarative data: the packages of an apt fix,
    a higher risk or impact, the texts and a remark. It returns no command. See "Plan".
 7. **Summary.** Mattermost gets the number of fixes: for each way to apply them (automatic, approval, approval with
    a reboot, manual) and each risk. Then the counts: images that wait for an upstream fix, new fixes, fixes that
@@ -91,32 +91,24 @@ The registry gives an anonymous token. The service reads only manifests and tag 
 
 ## Plan
 
-The agent `trivy` of the opencode server makes the plan. The service runs
-`docker exec -i <container> opencode run --agent trivy --format json --archived`. The message holds the instructions
-and the candidates as JSON. [planner.py](src/security_scanner/planner.py) has the instructions.
+An agent of the Agent Broker makes the plan, e.g. the agent `claude` with the model `opus`. Each batch of candidates is
+one session: the service creates it with the model, the effort and the tools of `planner`, sends one command, reads
+the reply, and deletes the session. The message holds the instructions and the candidates as JSON.
+[planner.py](src/security_scanner/planner.py) has the instructions.
 
+- The session has only the tools of `planner.allow_tools`, e.g. `WebSearch` and `WebFetch`: the agent can research a
+  vulnerability or a fixed version, and it cannot change a file or run a command.
+- The instructions allow searches only with CVE IDs, package names, image names and versions.
 - The service accepts an entry only if it names a candidate, and only packages of that candidate.
 - The service removes line breaks and Mattermost mentions from the texts of the agent.
 - If the agent fails, or gives no entry for a candidate, the fix waits for an approval. No fix runs automatically
   without a plan of the agent.
 - The agent cannot remove a fix. A skip becomes a remark, and the fix stays listed.
 - The agent does not write the manual steps. The rules make them from the facts.
-- `results/<run>/plan-request-<batch>.txt` and `plan-reply-<batch>-<attempt>.jsonl` keep the requests and the replies,
-  for an audit. The plan goes in batches of 5 candidates; each batch has one retry.
-
-The agent needs this definition in the opencode configuration. Each permission is `deny`, thus the agent has no
-tools. The agent must use only its own model: a fallback to another model must be off.
-
-```json
-"trivy": {
-  "description": "Plans the security fixes of gustaw_security_scanner from Trivy findings. Data only, no tools.",
-  "mode": "primary",
-  "model": "<provider>/<model>",
-  "prompt": "You are the fix planner of gustaw_security_scanner. ...",
-  "steps": 1,
-  "permission": "deny"
-}
-```
+- `results/<run>/plan-request-<batch>.txt` and `plan-reply-<batch>-<attempt>.txt` keep the requests and the replies,
+  for an audit. A batch has one retry.
+- The client library of the Agent Broker is a dependency: `update.sh` copies it from the clone of
+  `gustaw_agent_broker` into the image. The login of the broker comes from the vault.
 
 ## Trivy
 
@@ -142,6 +134,8 @@ tools. The agent must use only its own model: a fallback to another model must b
 - The service has the Docker socket. This gives root on the host. The fixes need it: an apt upgrade on the host, and
   new containers.
 - The agent produces data, not commands. The service checks each value against the candidates.
+- The agent has only web tools. A prompt injection in a CVE text could make it send data of the request to a web
+  site: the package versions and the exposure of the host.
 - The approval listener has no port on the host. It is in the Docker network of Mattermost. It accepts a click only
   with the token of the action and from a user of `approvers`. Mattermost does not show the token to the users.
 - The service reads the hook URL from the vault. It never writes the URL into a log or a message.

@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import json
 
-from fakes import FakeRunner, settings
+from fakes import FakeAsker, settings
 
 from security_scanner.candidates import build
 from security_scanner.models import (ComposeRef, Finding, FixKind, Impact, Risk, ScanMethod, Target, TargetKind)
-from security_scanner.planner import OpencodePlanner, clean_text, parse_plan, reply_text
+from security_scanner.planner import PlanError, Planner, clean_text, parse_plan
 from security_scanner.registry import parse_reference
 from security_scanner.upstream import ImageUpdate
 
@@ -108,21 +108,12 @@ def test_parse_plan_refuses_packages_outside_the_candidate() -> None:
     assert any("not valid" in n for n in plan.notes)
 
 
-def test_reply_text_joins_the_text_events() -> None:
-    lines = [{"type": "step_start"}, {"type": "text", "part": {"text": '{"fixes": '}},
-             {"type": "text", "part": {"text": "[]}"}}, {"type": "step_finish"}]
-    assert reply_text("\n".join(json.dumps(x) for x in lines)) == '{"fixes": []}'
-
-
 def test_planner_falls_back_when_the_agent_fails() -> None:
-    runner = FakeRunner()
-    runner.on(["docker", "exec"], "", returncode=1, stderr="boom")
+    asker = FakeAsker(PlanError("no session"), PlanError("no session"))
     cands = build([HOST], [f("host", "openssl", "HIGH")], settings(), {})
-    plan = OpencodePlanner(runner, settings().opencode).plan("r1", cands, [HOST], [])
-    assert not plan.ok and len(plan.fixes) == 1
-    argv = runner.calls[0]
-    assert argv[:4] == ["docker", "exec", "-i", "opencode"] and "--agent" in argv and "trivy" in argv
-    assert runner.stdins[0] is not None and cands[0].key in runner.stdins[0]
+    plan = Planner(asker).plan("r1", cands, [HOST], [])
+    assert not plan.ok and len(plan.fixes) == 1 and len(asker.texts) == 2      # one retry
+    assert cands[0].key in asker.texts[0] and "web search" in asker.texts[0]
 
 
 def test_clean_text_makes_one_line() -> None:

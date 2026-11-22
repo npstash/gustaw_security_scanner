@@ -53,9 +53,16 @@ class TrivySettings:
 
 
 @dataclass(frozen=True)
-class OpencodeSettings:
-    container: str
-    agent: str
+class PlannerSettings:
+    """The planner agent through the Agent Broker."""
+
+    url: str  # e.g. https://<host>:38443
+    agent: str  # the agent of the broker, e.g. claude
+    model: str  # a model ID of GET /models of the agent
+    effort: str | None  # an effort of GET /efforts; None: the default of the agent
+    allow_tools: tuple[str, ...]  # the only tools of the session, by the tool names of the agent
+    workspace: str  # the workspace of the sessions at the agent
+    batch: int  # candidates in one request
     timeout_seconds: int
 
 
@@ -108,7 +115,7 @@ class Settings:
     log_level: str
     mattermost: MattermostSettings
     trivy: TrivySettings
-    opencode: OpencodeSettings
+    planner: PlannerSettings
     docker: DockerSettings
     deployment: DeploymentSettings
     exposure: ExposureSettings
@@ -131,7 +138,7 @@ def parse(raw: object) -> Settings:
         listen = as_dict(root.get("listen", {}), "listen")
         mm = as_dict(root.get("mattermost"), "mattermost")
         trivy = as_dict(root.get("trivy"), "trivy")
-        oc = as_dict(root.get("opencode", {}), "opencode")
+        pl = as_dict(root.get("planner"), "planner")
         docker = as_dict(root.get("docker", {}), "docker")
         deployment = as_dict(root.get("deployment"), "deployment")
         exposure = as_dict(root.get("exposure", {}), "exposure")
@@ -166,10 +173,15 @@ def parse(raw: object) -> Settings:
                 timeout=as_str(trivy.get("timeout", "30m"), "trivy.timeout"),
                 hidden_paths=hidden,
             ),
-            opencode=OpencodeSettings(
-                container=as_str(oc.get("container", "opencode"), "opencode.container"),
-                agent=as_str(oc.get("agent", "trivy"), "opencode.agent"),
-                timeout_seconds=as_int(oc.get("timeout_seconds", 900), "opencode.timeout_seconds"),
+            planner=PlannerSettings(
+                url=as_str(pl.get("url"), "planner.url"),
+                agent=as_str(pl.get("agent", "claude"), "planner.agent"),
+                model=as_str(pl.get("model"), "planner.model"),
+                effort=as_str(pl["effort"], "planner.effort") if pl.get("effort") is not None else None,
+                allow_tools=tuple(str_list(pl.get("allow_tools", []), "planner.allow_tools")),
+                workspace=as_str(pl.get("workspace", "security_scanner"), "planner.workspace"),
+                batch=as_int(pl.get("batch", 5), "planner.batch"),
+                timeout_seconds=as_int(pl.get("timeout_seconds", 1800), "planner.timeout_seconds"),
             ),
             docker=DockerSettings(
                 self_image=as_str(docker.get("self_image", "security_scanner:latest"), "docker.self_image"),
