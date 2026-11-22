@@ -75,7 +75,7 @@ class DockerSettings:
 
 @dataclass(frozen=True)
 class Settings:
-    schedule: tuple[int, int]  # hour, minute in the local time of the host
+    schedule: tuple[int, int] | None  # hour, minute in the local time of the host; None: no daily scan
     apply_fixes: bool  # false: the executor only reports the commands
     approvers: tuple[str, ...]  # the Mattermost user names that can approve
     listen_host: str
@@ -99,8 +99,8 @@ def parse(raw: object) -> Settings:
         root = as_dict(raw, "config")
         schedule = as_str(root.get("schedule", "22:00"), "schedule")
         match = _TIME.match(schedule)
-        if match is None:
-            raise ConfigError("schedule: expected HH:MM")
+        if match is None and schedule != "off":
+            raise ConfigError("schedule: expected HH:MM or off")
         listen = as_dict(root.get("listen", {}), "listen")
         mm = as_dict(root.get("mattermost"), "mattermost")
         trivy = as_dict(root.get("trivy"), "trivy")
@@ -114,7 +114,7 @@ def parse(raw: object) -> Settings:
         if not approvers:
             raise ConfigError("approvers: give at least one Mattermost user name")
         settings = Settings(
-            schedule=(int(match.group(1)), int(match.group(2))),
+            schedule=(int(match.group(1)), int(match.group(2))) if match is not None else None,
             apply_fixes=as_bool(root.get("apply_fixes", False), "apply_fixes"),
             approvers=approvers,
             listen_host=as_str(listen.get("host", "0.0.0.0"), "listen.host"),

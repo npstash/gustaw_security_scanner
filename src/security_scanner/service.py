@@ -42,6 +42,10 @@ class Service:
             self._wake.clear()
 
     def _scheduler(self) -> None:
+        if self._settings.schedule is None:
+            log.info("no daily scan (schedule: off)")
+            self._stop.wait()
+            return
         hour, minute = self._settings.schedule
         while not self._stop.is_set():
             due = next_run(datetime.now().astimezone(), hour, minute)

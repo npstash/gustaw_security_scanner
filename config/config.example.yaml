@@ -1,7 +1,7 @@
 # Example of config.yaml. The deployed copy is ${HOST_CONFIG_HOME}/gustaw/security_scanner/config.yaml.
 # Replace each <placeholder>. A deployment project keeps the copy of its host.
 
-# The daily scan, HH:MM in the local time of the host.
+# The daily scan, HH:MM in the local time of the host, or off: no daily scan; `scan` runs one by hand.
 schedule: "22:00"
 
 # false: the fixes only report their commands (dry run). true: the fixes change the host and the containers.

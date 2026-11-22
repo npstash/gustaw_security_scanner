@@ -135,3 +135,5 @@ def test_example_configuration_needs_a_digest() -> None:
         parse(raw)
     raw["trivy"]["image"] = "aquasec/trivy:0.76.2@sha256:" + "b" * 64
     assert parse(raw).schedule == (22, 0)
+    raw["schedule"] = "off"
+    assert parse(raw).schedule is None

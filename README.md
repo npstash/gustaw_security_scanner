@@ -25,7 +25,8 @@ One run does these steps:
    fix, and one message with **Approve all**. An approval has no timeout. The service runs a fix when it is
    approved.
 
-The service runs a scan each day at `schedule`. `python -m security_scanner scan` runs one scan now.
+The service runs a scan each day at `schedule`; `schedule: off` turns the daily scan off. `python -m security_scanner scan`
+runs one scan now.
 
 ## Risk and impact
 
