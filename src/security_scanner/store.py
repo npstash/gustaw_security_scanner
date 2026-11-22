@@ -1,0 +1,128 @@
+"""The state of the service in SQLite: the runs and the fix actions. Each method is one transaction."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .jsonutil import str_list
+from .models import ActionStatus, FixAction, FixKind, Impact, Risk
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    started TEXT NOT NULL,
+    finished TEXT,
+    status TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS actions (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target_ids TEXT NOT NULL,
+    packages TEXT NOT NULL,
+    risk TEXT NOT NULL,
+    impact TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    effect TEXT NOT NULL,
+    manual_steps TEXT NOT NULL,
+    finding_keys TEXT NOT NULL,
+    status TEXT NOT NULL,
+    token TEXT NOT NULL,
+    approved_by TEXT NOT NULL DEFAULT '',
+    result TEXT NOT NULL DEFAULT '',
+    updated TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS actions_key ON actions(key);
+CREATE INDEX IF NOT EXISTS actions_status ON actions(status);
+"""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Store:
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.executescript(SCHEMA)
+
+    def start_run(self, run_id: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT INTO runs(id, started, status) VALUES (?, ?, 'running')", (run_id, now()))
+
+    def finish_run(self, run_id: str, status: str, summary: str) -> None:
+        with self._lock:
+            self._db.execute("UPDATE runs SET finished = ?, status = ?, summary = ? WHERE id = ?",
+                             (now(), status, summary, run_id))
+
+    def add_action(self, action: FixAction) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO actions(id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect,"
+                " manual_steps, finding_keys, status, token, approved_by, result, updated)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (action.id, action.run_id, action.key, action.kind.value, json.dumps(list(action.target_ids)),
+                 json.dumps(list(action.packages)), action.risk.value, action.impact.value, action.summary,
+                 action.effect, json.dumps(list(action.manual_steps)), json.dumps(list(action.finding_keys)),
+                 action.status.value, action.token, action.approved_by, action.result, now()))
+
+    def get(self, action_id: str) -> FixAction | None:
+        with self._lock:
+            row = self._db.execute(f"SELECT {_COLUMNS} FROM actions WHERE id = ?", (action_id,)).fetchone()
+        return _action(row) if row is not None else None
+
+    def by_status(self, *statuses: ActionStatus) -> list[FixAction]:
+        marks = ",".join("?" for _ in statuses)
+        with self._lock:
+            rows = self._db.execute(f"SELECT {_COLUMNS} FROM actions WHERE status IN ({marks}) ORDER BY updated, id",
+                                    tuple(s.value for s in statuses)).fetchall()
+        return [_action(row) for row in rows]
+
+    def latest_by_key(self, key: str) -> FixAction | None:
+        with self._lock:
+            row = self._db.execute(f"SELECT {_COLUMNS} FROM actions WHERE key = ? ORDER BY updated DESC, id DESC"
+                                   " LIMIT 1", (key,)).fetchone()
+        return _action(row) if row is not None else None
+
+    def transition(self, action_id: str, old: tuple[ActionStatus, ...], new: ActionStatus,
+                   approved_by: str | None = None, result: str | None = None) -> bool:
+        """Set the status if the current status is one of `old`. True if the status changed."""
+        marks = ",".join("?" for _ in old)
+        sets = ["status = ?", "updated = ?"]
+        values: list[str] = [new.value, now()]
+        if approved_by is not None:
+            sets.append("approved_by = ?")
+            values.append(approved_by)
+        if result is not None:
+            sets.append("result = ?")
+            values.append(result[:4000])
+        with self._lock:
+            cursor = self._db.execute(f"UPDATE actions SET {', '.join(sets)} WHERE id = ? AND status IN ({marks})",
+                                      (*values, action_id, *(s.value for s in old)))
+            return cursor.rowcount == 1
+
+
+_COLUMNS = ("id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect, manual_steps, finding_keys,"
+            " status, token, approved_by, result")
+
+
+def _action(row: tuple[str, ...]) -> FixAction:
+    (action_id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect, steps, findings, status,
+     token, approved_by, result) = row
+    return FixAction(
+        id=action_id, run_id=run_id, key=key, kind=FixKind(kind),
+        target_ids=tuple(str_list(json.loads(target_ids), "target_ids")),
+        packages=tuple(str_list(json.loads(packages), "packages")),
+        risk=Risk(risk), impact=Impact(impact), summary=summary, effect=effect,
+        manual_steps=tuple(str_list(json.loads(steps), "manual_steps")),
+        finding_keys=tuple(str_list(json.loads(findings), "finding_keys")),
+        status=ActionStatus(status), token=token, approved_by=approved_by, result=result,
+    )

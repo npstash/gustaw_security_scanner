@@ -1,0 +1,85 @@
+"""Test doubles: a command runner with scripted replies, and a poster that keeps the messages."""
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+
+from security_scanner.config import Settings, parse
+from security_scanner.mattermost import Poster
+from security_scanner.runner import CommandResult, CommandRunner
+
+Reply = Callable[[list[str], str | None], CommandResult]
+
+
+class FakeRunner(CommandRunner):
+    """Each rule is (prefix, reply). The first rule whose prefix is a prefix of argv gives the reply."""
+
+    def __init__(self) -> None:
+        self.rules: list[tuple[list[str], Reply]] = []
+        self.calls: list[list[str]] = []
+        self.stdins: list[str | None] = []
+
+    def on(self, prefix: list[str], stdout: str = "", returncode: int = 0, stderr: str = "") -> None:
+        def reply(argv: list[str], stdin: str | None) -> CommandResult:
+            return CommandResult(tuple(argv), returncode, stdout, stderr)
+        self.rules.append((prefix, reply))
+
+    def on_call(self, prefix: list[str], reply: Reply) -> None:
+        self.rules.append((prefix, reply))
+
+    def run(self, argv: list[str], stdin: str | None = None, timeout: float | None = None) -> CommandResult:
+        self.calls.append(argv)
+        self.stdins.append(stdin)
+        for prefix, reply in self.rules:
+            if argv[: len(prefix)] == prefix:
+                return reply(argv, stdin)
+        return CommandResult(tuple(argv), 1, "", f"no fake rule for {' '.join(argv[:4])}")
+
+
+class FakePoster(Poster):
+    def __init__(self) -> None:
+        self.messages: list[dict[str, object]] = []
+
+    def post(self, payload: dict[str, object]) -> None:
+        self.messages.append(payload)
+
+    def texts(self) -> str:
+        return "\n".join(json.dumps(m) for m in self.messages)
+
+
+DIGEST = "aquasec/trivy:0.76.2@sha256:" + "a" * 64
+
+
+def settings(apply: bool = False) -> Settings:
+    return parse({
+        "schedule": "22:00",
+        "apply_fixes": apply,
+        "approvers": ["nestor"],
+        "mattermost": {"base_url": "http://mattermost:8065",
+                       "callback_url": "http://security_scanner:8080/mattermost/action"},
+        "trivy": {"image": DIGEST, "hidden_paths": ["/home", "/var/lib/docker"]},
+        "credentials": {"secrets": {"mattermost_hook": {"env": "HOOK"}}},
+    })
+
+
+def trivy_report(*vulns: tuple[str, str, str, str, str], package_type: str = "ubuntu") -> str:
+    """(id, package, installed, fixed, severity) for each vulnerability."""
+    return json.dumps({"Results": [{"Target": "t", "Type": package_type, "Vulnerabilities": [
+        {"VulnerabilityID": v[0], "PkgName": v[1], "InstalledVersion": v[2], "FixedVersion": v[3],
+         "Severity": v[4], "Title": f"title of {v[0]}"} for v in vulns]}]})
+
+
+def container(name: str, image_id: str, image_ref: str, project: str = "", service: str = "") -> dict[str, object]:
+    labels: dict[str, str] = {}
+    if project:
+        labels = {"com.docker.compose.project": project, "com.docker.compose.service": service,
+                  "com.docker.compose.project.working_dir": f"/home/u/containers/{project}",
+                  "com.docker.compose.project.config_files": f"/home/u/containers/{project}/compose.yaml"}
+    return {"Name": f"/{name}", "Image": image_id, "Config": {"Image": image_ref, "Labels": labels}}
+
+
+def docker_inventory(runner: FakeRunner, containers: list[dict[str, object]],
+                     images: list[dict[str, object]]) -> None:
+    runner.on(["docker", "ps"], "\n".join(f"id{i}" for i in range(len(containers))))
+    runner.on(["docker", "container", "inspect"], json.dumps(containers))
+    runner.on(["docker", "image", "inspect"], json.dumps(images))

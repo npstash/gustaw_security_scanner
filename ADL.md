@@ -1,0 +1,31 @@
+# ADL — gustaw_security_scanner
+
+- 20261122-01 Nestor 770a0870b1c2 Trivy scans the host and the image of each container; Vuls is not used
+- 20261122-02 Nestor 770a0870b1c2 Trivy reads the whole host file system read-only, also the language packages
+- 20261122-03 Nestor 770a0870b1c2 Trivy does not see /home, /root, /var/lib/docker, /proc, /sys and /run of the host
+- 20261122-04 Nestor 770a0870b1c2 The Trivy container has no Docker socket; it reads an image from its registry by digest, or a local image from a docker save archive
+- 20261122-05 Nestor 770a0870b1c2 Trivy scans the images of all containers, running and stopped
+- 20261122-06 Nestor 770a0870b1c2 The Trivy image is pinned by digest; its cosign signature is checked before each change of the version
+- 20261122-07 Nestor 770a0870b1c2 The project processes the Trivy output itself; it has an ADL and no SDD
+- 20261122-08 Nestor 770a0870b1c2 Risk: low, a compromise soon is unlikely; high, a compromise is likely but an immediate action is not necessary; critical, a compromise can occur at any time
+- 20261122-09 Nestor 770a0870b1c2 Impact: low, an automatic fix without an interruption of a service; medium, an automatic fix after an approval in Mattermost because a service stops; high, a reboot or a manual step is necessary
+- 20261122-10 Nestor 770a0870b1c2 The opencode agent trivy with the Cloudflare model plans the fixes as declarative data; the pipeline makes the commands
+- 20261122-11 Nestor 770a0870b1c2 Mattermost gets a matrix of the findings by risk and impact, the list of the automatic fixes, and the fixes that need an approval
+- 20261122-12 Nestor 770a0870b1c2 The low-impact fixes run without an approval; each other fix runs when it is approved in Mattermost, with no timeout; one approval can approve all
+- 20261122-13 Nestor 770a0870b1c2 The scan runs each day at 22:00 local time
+- 20261122-14 Opus-5.5 770a0870b1c2 The service runs in one container with the Docker socket; it runs the host commands in a short-lived privileged container with nsenter
+- 20261122-15 Opus-5.5 770a0870b1c2 The risk of a finding comes from the Trivy severity: CRITICAL is critical, HIGH is high, each other severity is low
+- 20261122-16 Opus-5.5 770a0870b1c2 Rules give the lowest impact of each fix kind; the agent can raise the risk and the impact but not lower them, and can select only candidates and their packages
+- 20261122-17 Opus-5.5 770a0870b1c2 Without a valid plan of the agent for a fix, the fix waits for an approval
+- 20261122-18 Opus-5.5 770a0870b1c2 The fix kinds are apt_upgrade, pull_recreate for images with a moving tag, aio_update through the Nextcloud AIO mastercontainer, and manual for pinned tags and local images
+- 20261122-19 Opus-5.5 770a0870b1c2 An apt fix sets NEEDRESTART_MODE=l and restarts no service; a kernel or core library fix runs after an approval, and the reboot stays manual
+- 20261122-20 Opus-5.5 770a0870b1c2 The Mattermost buttons post to a listener of the service; it accepts a click only with the random token of the action and from a configured approver
+- 20261122-21 Opus-5.5 770a0870b1c2 The service reads the Mattermost hook URL from the vault and replaces its host with the host of the Mattermost network
+- 20261122-22 Opus-5.5 770a0870b1c2 The state of the runs and the actions is in SQLite in the data folder
+- 20261122-23 Opus-5.5 770a0870b1c2 apply_fixes is false by default: each fix only reports its commands
+- 20261122-24 Opus-5.5 770a0870b1c2 A fix that waits for an approval, or a done pull_recreate or aio_update of the same image, is not proposed again
+- 20261122-25 Opus-5.5 770a0870b1c2 Trivy also does not see /mnt and /media: they hold the data drives
+- 20261122-26 Nestor 770a0870b1c2 Only the Mattermost user nestor approves fixes
+- 20261122-27 Nestor 770a0870b1c2 The service has its own vault, vault-security_scanner; it does not mount vault-main
+- 20261122-28 Nestor 770a0870b1c2 A run deletes the Trivy reports of the earlier runs
+- 20261122-29 Nestor 770a0870b1c2 The project is the repository npstash/gustaw_security_scanner, a submodule of the workspace

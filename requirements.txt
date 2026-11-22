@@ -1,0 +1,4 @@
+# Pinned runtime dependencies. cryptography and keyring are for the vault tool (maya-agent-kit/tools/auth).
+PyYAML==6.0.3
+cryptography==50.0.2
+keyring==25.7.0

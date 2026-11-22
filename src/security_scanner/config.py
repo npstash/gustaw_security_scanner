@@ -1,0 +1,168 @@
+"""The configuration of the service: config.yaml in the configuration folder, and the folders of the process."""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from .jsonutil import as_bool, as_dict, as_int, as_str, str_list
+
+APP_FOLDER = Path("gustaw") / "security_scanner"
+CONFIG_FILE = "config.yaml"
+
+
+class ConfigError(ValueError):
+    """The configuration is not valid."""
+
+
+@dataclass(frozen=True)
+class Folders:
+    """The folders of the process, and the host folder of the cache for the Trivy container."""
+
+    config: Path
+    data: Path
+    state: Path
+    cache: Path
+    host_cache: str  # the same folder as `cache`, as a path on the host
+
+    @staticmethod
+    def from_env(env: dict[str, str]) -> Folders:
+        home = Path(env.get("HOME", "/tmp"))
+
+        def xdg(variable: str, default: str) -> Path:
+            return Path(env.get(variable) or home / default) / APP_FOLDER
+
+        cache = xdg("XDG_CACHE_HOME", ".cache")
+        return Folders(
+            config=xdg("XDG_CONFIG_HOME", ".config"),
+            data=xdg("XDG_DATA_HOME", ".local/share"),
+            state=xdg("XDG_STATE_HOME", ".local/state"),
+            cache=cache,
+            host_cache=env.get("SECURITY_SCANNER_HOST_CACHE_DIR", str(cache)),
+        )
+
+
+@dataclass(frozen=True)
+class TrivySettings:
+    image: str
+    timeout: str
+    hidden_paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class OpencodeSettings:
+    container: str
+    agent: str
+    timeout_seconds: int
+
+
+@dataclass(frozen=True)
+class MattermostSettings:
+    base_url: str  # replaces the scheme and the host of the hook URL from the vault
+    callback_url: str  # the URL of the action listener, as Mattermost reaches it
+    hook_secret: str  # the name of the secret in credentials.secrets
+
+
+@dataclass(frozen=True)
+class DockerSettings:
+    self_image: str  # the image of this service; it also runs the host commands with nsenter
+    aio_mastercontainer: str
+    aio_image_prefix: str
+
+
+@dataclass(frozen=True)
+class Settings:
+    schedule: tuple[int, int]  # hour, minute in the local time of the host
+    apply_fixes: bool  # false: the executor only reports the commands
+    approvers: tuple[str, ...]  # the Mattermost user names that can approve
+    listen_host: str
+    listen_port: int
+    log_level: str
+    mattermost: MattermostSettings
+    trivy: TrivySettings
+    opencode: OpencodeSettings
+    docker: DockerSettings
+    credentials: dict[str, object]
+
+
+_TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_PATH = re.compile(r"^/[A-Za-z0-9._/-]*$")
+_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+
+
+def parse(raw: object) -> Settings:
+    """The settings from the parsed YAML."""
+    try:
+        root = as_dict(raw, "config")
+        schedule = as_str(root.get("schedule", "22:00"), "schedule")
+        match = _TIME.match(schedule)
+        if match is None:
+            raise ConfigError("schedule: expected HH:MM")
+        listen = as_dict(root.get("listen", {}), "listen")
+        mm = as_dict(root.get("mattermost"), "mattermost")
+        trivy = as_dict(root.get("trivy"), "trivy")
+        oc = as_dict(root.get("opencode", {}), "opencode")
+        docker = as_dict(root.get("docker", {}), "docker")
+        hidden = tuple(str_list(trivy.get("hidden_paths", []), "trivy.hidden_paths"))
+        for path in hidden:
+            if not _PATH.match(path) or path == "/":
+                raise ConfigError(f"trivy.hidden_paths: not a valid absolute path: {path!r}")
+        approvers = tuple(str_list(root.get("approvers"), "approvers"))
+        if not approvers:
+            raise ConfigError("approvers: give at least one Mattermost user name")
+        settings = Settings(
+            schedule=(int(match.group(1)), int(match.group(2))),
+            apply_fixes=as_bool(root.get("apply_fixes", False), "apply_fixes"),
+            approvers=approvers,
+            listen_host=as_str(listen.get("host", "0.0.0.0"), "listen.host"),
+            listen_port=as_int(listen.get("port", 8080), "listen.port"),
+            log_level=as_str(root.get("log_level", "INFO"), "log_level"),
+            mattermost=MattermostSettings(
+                base_url=as_str(mm.get("base_url"), "mattermost.base_url").rstrip("/"),
+                callback_url=as_str(mm.get("callback_url"), "mattermost.callback_url"),
+                hook_secret=as_str(mm.get("hook_secret", "mattermost_hook"), "mattermost.hook_secret"),
+            ),
+            trivy=TrivySettings(
+                image=as_str(trivy.get("image"), "trivy.image"),
+                timeout=as_str(trivy.get("timeout", "30m"), "trivy.timeout"),
+                hidden_paths=hidden,
+            ),
+            opencode=OpencodeSettings(
+                container=as_str(oc.get("container", "opencode"), "opencode.container"),
+                agent=as_str(oc.get("agent", "trivy"), "opencode.agent"),
+                timeout_seconds=as_int(oc.get("timeout_seconds", 900), "opencode.timeout_seconds"),
+            ),
+            docker=DockerSettings(
+                self_image=as_str(docker.get("self_image", "security_scanner:latest"), "docker.self_image"),
+                aio_mastercontainer=as_str(docker.get("aio_mastercontainer", "nextcloud-aio-mastercontainer"),
+                                           "docker.aio_mastercontainer"),
+                aio_image_prefix=as_str(docker.get("aio_image_prefix", "ghcr.io/nextcloud-releases/"),
+                                        "docker.aio_image_prefix"),
+            ),
+            credentials=as_dict(root.get("credentials"), "credentials"),
+        )
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+    if not _DIGEST.search(settings.trivy.image):
+        raise ConfigError("trivy.image: pin the image with its digest, e.g. aquasec/trivy:0.76.2@sha256:...")
+    return settings
+
+
+def load(folders: Folders) -> Settings:
+    path = folders.config / CONFIG_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from exc
+    try:
+        raw: object = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
+    return parse(raw)
+
+
+def environment() -> dict[str, str]:
+    return dict(os.environ)

@@ -1,0 +1,50 @@
+# Example of config.yaml. The deployed copy is ${HOST_CONFIG_HOME}/gustaw/security_scanner/config.yaml.
+# Replace each <placeholder>. A deployment project keeps the copy of its host.
+
+# The daily scan, HH:MM in the local time of the host.
+schedule: "22:00"
+
+# false: the fixes only report their commands (dry run). true: the fixes change the host and the containers.
+apply_fixes: false
+
+# The Mattermost user names that can approve a fix.
+approvers:
+  - <mattermost user>
+
+# The approval listener. Mattermost posts the button clicks to it.
+listen:
+  host: 0.0.0.0
+  port: 8080
+
+mattermost:
+  # Replaces the scheme and the host of the hook URL from the vault.
+  base_url: http://mattermost:8065
+  # The URL of the listener, as the Mattermost server reaches it.
+  # Mattermost must allow it: ServiceSettings.AllowedUntrustedInternalConnections.
+  callback_url: http://security_scanner:8080/mattermost/action
+  hook_secret: mattermost_hook
+
+trivy:
+  # Pin the image with its digest. Check the signature with cosign before a change (README.md).
+  image: aquasec/trivy:<version>@sha256:<index digest>
+  timeout: 30m
+  # The host folders that Trivy does not see. They hold secrets, or the data of the containers.
+  hidden_paths: [/home, /root, /mnt, /media, /var/lib/docker, /proc, /sys, /run]
+
+opencode:
+  container: opencode
+  agent: trivy
+  timeout_seconds: 900
+
+docker:
+  self_image: security_scanner:latest
+  aio_mastercontainer: nextcloud-aio-mastercontainer
+  aio_image_prefix: ghcr.io/nextcloud-releases/
+
+log_level: INFO
+
+# The secrets (rule credentials-from-vault). Without `vault`, the secrets come from the environment.
+credentials:
+  vault: <vault>
+  secrets:
+    mattermost_hook: {entry: "<vault system>", key: hook_url, env: SECURITY_SCANNER_HOOK_URL}

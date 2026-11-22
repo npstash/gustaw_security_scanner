@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Update the security scanner on the host. Run it in the clone of the project.
+#   update.sh [--override FILE]    pull the current branch, build the image from the committed code, run prepare.sh, start the container
+#   update.sh --no-up ...          do all steps except "docker compose up -d"
+#   update.sh --dry-run ...        print the steps; run no git command and no Docker command that changes something
+# The script does not switch the branch. It never prints a secret. It stops at the first error with a non-zero exit code.
+set -euo pipefail
+
+SERVICE="security_scanner"
+
+main() {
+    local dry=0 up=1 project step=0
+    local -a prepare_args=()
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --dry-run) dry=1; prepare_args+=("--dry-run"); shift ;;
+            --no-up) up=0; shift ;;
+            --override) [[ $# -ge 2 ]] || { echo "update: --override needs a file" >&2; return 2; }
+                prepare_args+=("--override" "$(realpath "$2")"); shift 2 ;;
+            *) echo "usage: update.sh [--dry-run] [--no-up] [--override FILE]" >&2; return 2 ;;
+        esac
+    done
+    project="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+    note() { step=$((step + 1)); printf 'update: step %d: %s\n' "$step" "$*"; }
+    fail() { printf 'update: error: %s\n' "$*" >&2; exit 1; }
+    # Run a command that changes something. In a dry run, print it.
+    act() { if [[ $dry -eq 1 ]]; then printf 'update: would run: %s\n' "$*"; else "$@"; fi; }
+    git_() { git -C "$project" "$@"; }
+
+    # 1. The branch and the work tree.
+    note "check the clone $project"
+    [[ "$(id -u)" != "0" ]] || fail "do not run this script as root"
+    local branch
+    branch="$(git_ symbolic-ref --quiet --short HEAD)" || fail "HEAD is detached. Check out a branch, then run the script again."
+    if [[ -n "$(git_ status --porcelain --untracked-files=no)" ]]; then
+        fail "the clone has local changes. Commit or discard them, then run the script again."
+    fi
+    printf 'update: branch %s\n' "$branch"
+
+    # 2. Pull the current branch. The branch does not change.
+    note "pull the branch $branch"
+    act git -C "$project" pull --ff-only
+
+    # 3. Build the image from the committed code, not from the work tree.
+    local commit context="$project/.local_assets/build"
+    commit="$(git_ rev-parse --short=12 HEAD)"
+    note "build the image $SERVICE:$commit from the committed code"
+    act rm -rf "$context"
+    act mkdir -p "$context/opt/gustaw/security_scanner"
+    if [[ $dry -eq 1 ]]; then
+        printf 'update: would run: git archive HEAD of the project into %s\n' "$context/opt/gustaw/security_scanner"
+    else
+        # HEAD:<prefix>: only this project, also if it is a folder of a larger repository.
+        git_ archive "HEAD:$(git_ rev-parse --show-prefix)" | tar -x -C "$context/opt/gustaw/security_scanner"
+        # One fixed time for all files: Docker then reuses the layers of files that did not change.
+        find "$context" -exec touch -h -d @0 {} +
+    fi
+    act docker build -t "$SERVICE:$commit" -t "$SERVICE:latest" \
+        --build-arg "SECURITY_SCANNER_COMMIT=$commit" \
+        -f "$context/opt/gustaw/security_scanner/Dockerfile" "$context"
+
+    # 4. The host folders, the deploy folder and .env.
+    note "prepare the deploy folder"
+    "$project/prepare.sh" "${prepare_args[@]}" || fail "prepare.sh failed"
+
+    # 5. Create the container again from the new image.
+    if [[ $up -eq 0 ]]; then
+        note "skip docker compose up -d (--no-up)"
+        return 0
+    fi
+    note "run the container"
+    act docker compose --project-directory "$HOME/containers/$SERVICE" up -d
+    note "done"
+}
+
+# The body is in a function, so that bash has read the whole script before the pull changes the file.
+main "$@"
+exit
