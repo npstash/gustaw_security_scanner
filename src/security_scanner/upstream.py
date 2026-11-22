@@ -24,8 +24,9 @@ class ImageUpdate:
     rebuilt_fixes: frozenset[FindingId]
     patch_tag: str  # the newest patch tag, if it fixes findings; else empty
     patch_fixes: frozenset[FindingId]
-    other_tag: str  # the newest tag with a higher major or minor number; not scanned
+    other_tag: str  # the newest tag of the same major version, else of a higher one; not scanned
     error: str = ""
+    major_tag: str = ""  # the newest tag of a higher major version; not scanned
 
 
 def _local_digest(target: Target) -> str:
@@ -54,15 +55,15 @@ class UpstreamChecker:
             image = parse_reference(target.image_ref)
         except RegistryError as exc:
             return ImageUpdate(target.id, None, "", frozenset(), "", frozenset(), "", str(exc))
-        rebuilt, rebuilt_fixes, patch, patch_fixes, other, error = "", frozenset[FindingId](), "", \
-            frozenset[FindingId](), "", ""
+        rebuilt, rebuilt_fixes, patch, patch_fixes, other, major, error = "", frozenset[FindingId](), "", \
+            frozenset[FindingId](), "", "", ""
         try:
             remote = self._registry.digest(image, image.tag)
             if remote != _local_digest(target):
                 rebuilt_fixes = self._fixes(target, image.with_digest(remote), fixable)
                 rebuilt = remote if rebuilt_fixes else ""
             newer = newer_tags(image.tag, self._registry.tags(image))
-            other = newer.other
+            other, major = newer.other, newer.major
             if newer.patch:
                 digest = self._registry.digest(image, newer.patch)
                 patch_fixes = self._fixes(target, image.with_digest(digest), fixable)
@@ -70,4 +71,4 @@ class UpstreamChecker:
         except RegistryError as exc:
             error = str(exc)
             log.warning("upstream %s: %s", target.image_ref, error)
-        return ImageUpdate(target.id, image, rebuilt, rebuilt_fixes, patch, patch_fixes, other, error)
+        return ImageUpdate(target.id, image, rebuilt, rebuilt_fixes, patch, patch_fixes, other, error, major)

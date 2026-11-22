@@ -21,6 +21,8 @@ from .runner import CommandRunner
 log = logging.getLogger(__name__)
 
 MAX_TOP_FINDINGS = 12
+BATCH = 5  # candidates in one request
+ATTEMPTS = 2  # requests for one batch
 MAX_TEXT = 300
 
 INSTRUCTIONS = """\
@@ -111,25 +113,44 @@ class OpencodePlanner:
 
     def plan(self, run_id: str, candidates: list[Candidate], targets: list[Target], findings: list[Finding],
              results: Path | None = None) -> Plan:
-        """The plan. With `results`, the request and the reply of the agent go into that folder, for an audit."""
-        if not candidates:
-            return Plan((), True, ())
+        """The plan, in batches of BATCH candidates: a short reply is more reliable. Each batch has one retry.
+
+        With `results`, the request and the reply of each batch go into that folder, for an audit.
+        A batch without a valid reply falls back: its fixes wait for an approval.
+        """
+        fixes: list[PlannedFix] = []
+        notes: list[str] = []
+        ok = True
+        for number, start in enumerate(range(0, len(candidates), BATCH), 1):
+            batch = candidates[start:start + BATCH]
+            plan = self._batch(run_id, number, batch, targets, findings, results)
+            fixes += plan.fixes
+            notes += plan.notes
+            ok = ok and plan.ok
+        return Plan(tuple(fixes), ok, tuple(notes))
+
+    def _batch(self, run_id: str, number: int, candidates: list[Candidate], targets: list[Target],
+               findings: list[Finding], results: Path | None) -> Plan:
         message = INSTRUCTIONS + "\n" + request_payload(candidates, targets, findings)
         if results is not None:
-            (results / "plan-request.txt").write_text(message, encoding="utf-8")
+            (results / f"plan-request-{number}.txt").write_text(message, encoding="utf-8")
         argv = ["docker", "exec", "-i", self._settings.container, "opencode", "run",
                 "--agent", self._settings.agent, "--format", "json", "--archived",
-                "--title", f"security-scan {run_id}"]
-        result = self._runner.run(argv, stdin=message, timeout=self._settings.timeout_seconds)
-        if results is not None:
-            (results / "plan-reply.jsonl").write_text(result.stdout, encoding="utf-8")
-        if not result.ok:
-            return fallback(candidates, f"the opencode agent failed ({result.returncode}): {result.tail(5)}")
-        try:
-            text = reply_text(result.stdout)
-            return parse_plan(text, candidates)
-        except (ValueError, PlanError) as exc:
-            return fallback(candidates, f"the reply of the opencode agent is not valid: {exc}")
+                "--title", f"security-scan {run_id} {number}"]
+        problem = ""
+        for attempt in range(1, ATTEMPTS + 1):
+            result = self._runner.run(argv, stdin=message, timeout=self._settings.timeout_seconds)
+            if results is not None:
+                (results / f"plan-reply-{number}-{attempt}.jsonl").write_text(result.stdout, encoding="utf-8")
+            if not result.ok:
+                problem = f"the opencode agent failed ({result.returncode}): {result.tail(5)}"
+                continue
+            try:
+                return parse_plan(reply_text(result.stdout), candidates)
+            except (ValueError, PlanError) as exc:
+                problem = f"the reply of the opencode agent is not valid: {str(exc)[:200]}"
+            log.warning("plan batch %d, attempt %d: %s", number, attempt, problem)
+        return fallback(candidates, f"batch {number}: {problem}")
 
 
 def reply_text(output: str) -> str:
@@ -160,7 +181,7 @@ def _json_object(text: str) -> object:
     if not candidate:
         raise PlanError("the reply has no JSON object")
     try:
-        parsed: object = json.loads(candidate)
+        parsed: object = json.loads(candidate, strict=False)
     except json.JSONDecodeError as exc:
         raise PlanError(f"the reply is not JSON: {exc}") from exc
     return parsed

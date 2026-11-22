@@ -37,7 +37,8 @@ def test_parse_reference() -> None:
 def test_newer_tags_keep_the_form() -> None:
     tags = ["2.11.9-alpine", "2.11.10-alpine", "2.11.11", "2.12.0-alpine", "3.0.0-alpine", "latest", "2.11.12-builder"]
     newer = newer_tags("2.11.9-alpine", tags)
-    assert newer.patch == "2.11.10-alpine" and newer.other == "3.0.0-alpine"
+    assert newer.patch == "2.11.10-alpine" and newer.other == "2.12.0-alpine" and newer.major == "3.0.0-alpine"
+    assert newer_tags("18.7-alpine", ["19.0-alpine"]).other == "19.0-alpine"
     assert newer_tags("v2.38.1", ["v2.38.2", "2.38.3"]).patch == "v2.38.2"
     assert newer_tags("latest", tags).patch == ""
 
@@ -101,8 +102,8 @@ def test_the_planner_keeps_its_request_and_reply(tmp_path: Path) -> None:
     host = Target(id="host", kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS, exposure="the Docker host")
     cands = build([host], [Finding("host", "CVE-1", "openssl", "ubuntu", "1", "2", "HIGH")], settings(), {})
     OpencodePlanner(runner, settings().opencode).plan("r", cands, [host], [], tmp_path)
-    assert '"exposure": "the Docker host"' in (tmp_path / "plan-request.txt").read_text()
-    assert (tmp_path / "plan-reply.jsonl").read_text().startswith('{"type": "text"')
+    assert '"exposure": "the Docker host"' in (tmp_path / "plan-request-1.txt").read_text()
+    assert (tmp_path / "plan-reply-1-1.jsonl").read_text().startswith('{"type": "text"')
 
 
 def test_agent_changes_are_readable() -> None:
@@ -125,3 +126,22 @@ def test_store_keeps_the_remark_and_counts_done_fixes(tmp_path: Path) -> None:
     stored = store.get("a1")
     assert stored is not None and stored.remark == "r"
     assert store.done_since("2000-01-01") == 1
+
+
+def test_the_planner_works_in_batches_and_retries(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    calls: list[int] = []
+
+    def agent(argv: list[str], stdin: str | None) -> CommandResult:
+        calls.append(1)
+        text = "not json" if len(calls) == 1 else '{"fixes": []}'
+        return CommandResult(tuple(argv), 0, json.dumps({"type": "text", "part": {"text": text}}), "")
+
+    runner.on_call(["docker", "exec"], agent)
+    host = Target(id="host", kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS)
+    findings = [Finding("host", f"CVE-{i}", p, "ubuntu", "1", "2", "HIGH")
+                for i, p in enumerate(["openssl", "linux-image-generic", "containerd.io"])]
+    cands = build([host], findings, settings(), {})
+    plan = OpencodePlanner(runner, settings().opencode).plan("r", cands * 2, [host], findings, tmp_path)
+    assert len(calls) == 3 and plan.ok  # 6 candidates: 2 batches; the first batch needs a retry
+    assert (tmp_path / "plan-reply-1-2.jsonl").is_file() and (tmp_path / "plan-request-2.txt").is_file()

@@ -149,16 +149,19 @@ def parse_version(tag: str) -> Version | None:
 @dataclass(frozen=True)
 class NewerTags:
     patch: str  # the newest tag that changes only the last number; empty if none
-    other: str  # the newest tag with a higher number before the last one; empty if none
+    other: str  # the newest tag of the same major version with a higher number before the last one; else the
+                # newest tag of a higher major version; empty if none
+    major: str  # the newest tag of a higher major version; empty if none
 
 
 def newer_tags(current: str, tags: list[str]) -> NewerTags:
     """Newer tags of the same form, e.g. 2.11.9-alpine -> patch 2.11.10-alpine, other 2.12.0-alpine."""
     base = parse_version(current)
     if base is None:
-        return NewerTags("", "")
+        return NewerTags("", "", "")
     patch: tuple[tuple[int, ...], str] | None = None
-    other: tuple[tuple[int, ...], str] | None = None
+    minor: tuple[tuple[int, ...], str] | None = None
+    major: tuple[tuple[int, ...], str] | None = None
     for tag in tags:
         version = parse_version(tag)
         if (version is None or version.prefix != base.prefix or version.suffix != base.suffix
@@ -167,6 +170,10 @@ def newer_tags(current: str, tags: list[str]) -> NewerTags:
         if version.numbers[:-1] == base.numbers[:-1]:
             if patch is None or version.numbers > patch[0]:
                 patch = (version.numbers, tag)
-        elif other is None or version.numbers > other[0]:
-            other = (version.numbers, tag)
-    return NewerTags(patch[1] if patch else "", other[1] if other else "")
+        elif version.numbers[0] == base.numbers[0]:
+            if minor is None or version.numbers > minor[0]:
+                minor = (version.numbers, tag)
+        elif major is None or version.numbers > major[0]:
+            major = (version.numbers, tag)
+    other = minor or major
+    return NewerTags(patch[1] if patch else "", other[1] if other else "", major[1] if major else "")

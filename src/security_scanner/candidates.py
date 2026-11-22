@@ -203,7 +203,9 @@ def _registry_candidates(target: Target, fixable: list[Finding], settings: Setti
             impact=Impact.HIGH, reason="No patch fixes the findings. A minor or major upgrade needs a decision.",
             default_summary=f"Decide on an upgrade of {target.image_ref} to {update.other_tag} ({containers})",
             steps=tag_steps(target, update.image, update.other_tag, settings.deployment, minor=True),
-            facts=(f"no patch fix; newer version {update.other_tag} is not scanned",),
+            facts=(f"no patch fix; newer version {update.other_tag} is not scanned"
+                   + (f"; newest major version {update.major_tag}" if update.major_tag
+                      and update.major_tag != update.other_tag else ""),),
         ))
         return result
     reason = f"The registry could not be read: {update.error}" if update is not None and update.error \

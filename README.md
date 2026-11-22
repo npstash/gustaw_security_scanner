@@ -101,7 +101,8 @@ and the candidates as JSON. [planner.py](src/security_scanner/planner.py) has th
   without a plan of the agent.
 - The agent cannot remove a fix. A skip becomes a remark, and the fix stays listed.
 - The agent does not write the manual steps. The rules make them from the facts.
-- `results/<run>/plan-request.txt` and `plan-reply.jsonl` keep the request and the reply, for an audit.
+- `results/<run>/plan-request-<batch>.txt` and `plan-reply-<batch>-<attempt>.jsonl` keep the requests and the replies,
+  for an audit. The plan goes in batches of 5 candidates; each batch has one retry.
 
 The agent needs this definition in the opencode configuration. Each permission is `deny`, thus the agent has no
 tools. The agent must use only its own model: a fallback to another model must be off.
