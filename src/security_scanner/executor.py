@@ -34,6 +34,14 @@ class Step:
     timeout: float
     check: bool = True  # false: a non-zero return code is a result, not an error
 
+    @property
+    def display(self) -> str:
+        """The command for a report. A host command shows only the command after the nsenter wrapper."""
+        if "nsenter" in self.argv and "--" in self.argv:
+            inner = self.argv[self.argv.index("--") + 1:]
+            return "on host (root): " + " ".join(inner)
+        return " ".join(self.argv)
+
 
 @dataclass(frozen=True)
 class Outcome:
@@ -110,16 +118,16 @@ class Executor:
         lines: list[str] = []
         if not self._apply:
             lines.append("dry run (apply_fixes: false). The commands:")
-            lines += ["  " + " ".join(step.argv) for step in steps]
+            lines += ["  " + step.display for step in steps]
             return Outcome(True, "\n".join(lines))
         for step in steps:
             log.info("fix %s: %s", action.id, " ".join(step.argv))
             result = self._runner.run(list(step.argv), timeout=step.timeout)
             if step.check and not result.ok:
-                lines.append(f"failed ({result.returncode}): {' '.join(step.argv[-6:])}\n{result.tail(15)}")
+                lines.append(f"failed ({result.returncode}): {step.display}\n{result.tail(15)}")
                 return Outcome(False, "\n".join(lines))
             if action.kind is FixKind.APT_UPGRADE and step.argv[-1] == "/run/reboot-required":
                 lines.append("A reboot is necessary." if result.ok else "No reboot is necessary.")
             else:
-                lines.append(f"ok: {' '.join(step.argv[-6:])}")
+                lines.append(f"ok: {step.display}")
         return Outcome(True, "\n".join(lines))

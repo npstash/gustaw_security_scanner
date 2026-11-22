@@ -48,6 +48,8 @@ def test_dry_run_changes_nothing() -> None:
     runner = FakeRunner()
     outcome = Executor(runner, settings().docker, apply=False).run(action())
     assert outcome.ok and "dry run" in outcome.text and runner.calls == []
+    assert "on host (root): env DEBIAN_FRONTEND=noninteractive" in outcome.text
+    assert "nsenter" not in outcome.text and "--privileged" not in outcome.text
 
 
 def test_pull_recreate_uses_the_compose_labels_of_the_current_containers() -> None:

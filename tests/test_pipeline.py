@@ -107,3 +107,17 @@ def test_a_run_deletes_the_reports_of_the_earlier_runs(tmp_path: Path) -> None:
     second = pipeline.run()
     results = tmp_path / "d" / "results"
     assert not (results / first).exists() and (results / second / "targets.tsv").is_file()
+
+
+def test_a_dry_run_does_not_block_the_fix_in_a_later_run(tmp_path: Path) -> None:
+    pipeline, store, _, _ = make(tmp_path)
+    pipeline.run()
+    pull = [a for a in store.by_status(ActionStatus.AWAITING) if a.kind is FixKind.PULL_RECREATE][0]
+    approvals = Approvals(store, ("nestor",), lambda: None)
+    body = json.dumps({"user_name": "nestor",
+                       "context": {"op": "approve", "action_id": pull.id, "token": pull.token}}).encode()
+    approvals.handle(body)
+    pipeline.run_approved()
+    pipeline.run()
+    again = [a for a in store.by_status(ActionStatus.AWAITING) if a.kind is FixKind.PULL_RECREATE]
+    assert len(again) == 1 and again[0].id != pull.id

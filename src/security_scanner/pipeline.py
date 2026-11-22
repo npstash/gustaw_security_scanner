@@ -26,6 +26,7 @@ from .trivy import TrivyScanner
 log = logging.getLogger(__name__)
 PENDING = (ActionStatus.AWAITING, ActionStatus.APPROVED, ActionStatus.RUNNING)
 REPEAT_AFTER_DONE = (FixKind.PULL_RECREATE, FixKind.AIO_UPDATE)
+DRY_RUN = "dry run"  # the start of the result of a fix that changed nothing
 
 
 class Pipeline:
@@ -61,7 +62,8 @@ class Pipeline:
             last = self._store.latest_by_key(candidate.key)
             if last is not None and last.status in PENDING:
                 notes.append(f"waits for an approval since run {last.run_id}: {last.summary}")
-            elif (last is not None and last.status is ActionStatus.DONE and candidate.kind in REPEAT_AFTER_DONE):
+            elif (last is not None and last.status is ActionStatus.DONE and candidate.kind in REPEAT_AFTER_DONE
+                  and not last.result.startswith(DRY_RUN)):
                 notes.append(f"done in run {last.run_id}, no newer image: {last.summary}")
             else:
                 fresh.append(candidate)
