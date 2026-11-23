@@ -133,6 +133,7 @@ class Summary:
     counts: dict[str, Counter[Risk]] = field(default_factory=dict)  # row -> number of fixes by risk
     waiting_upstream: int = 0  # images without a fix upstream
     new: int = 0  # fixes that no earlier run found
+    ignored: int = 0  # fixes that this run found, and that a person ignores
     done_since: int = 0  # fixes done since the last run
     scanned: int = 0
     failed: list[str] = field(default_factory=list)  # the names of the targets that this run could not scan
@@ -176,7 +177,7 @@ def summary_message(summary: Summary) -> dict[str, object]:
         lines.append("No fix is available.")
     lines.append("")
     lines.append(f"Waiting for an upstream fix: {summary.waiting_upstream} images · New since the last scan: "
-                 f"{summary.new} · Done since the last scan: {summary.done_since}")
+                 f"{summary.new} · Done since the last scan: {summary.done_since} · Ignored: {summary.ignored}")
     lines.append(f"Scanned {summary.scanned} targets, {len(summary.failed)} failed."
                  + (" **Dry run:** no fix changes the system." if summary.dry_run else ""))
     lines += [f"- Scan failed: {name}" for name in summary.failed]
@@ -192,7 +193,9 @@ def button(label: str, callback_url: str, context: dict[str, object], style: str
 
 def header(action: FixAction) -> str:
     """The name of the target first, e.g. "agent_broker — Rebuild the image …"."""
-    marked = DONE_MARK if action.kind is FixKind.MANUAL and action.status is ActionStatus.DONE else ""
+    ticked = action.status in (ActionStatus.IGNORED, ActionStatus.RESOLVED) or (
+        action.kind is FixKind.MANUAL and action.status is ActionStatus.DONE)
+    marked = DONE_MARK if ticked else ""
     return f"{marked}{action.target_name or '-'} — {action.summary}"
 
 
@@ -209,10 +212,13 @@ def fix_message(action: FixAction, callback_url: str = "", state: str = "") -> d
     attachment: dict[str, object] = {"fallback": header(action), "color": RISK_COLOR[action.risk],
                                      "title": header(action), "text": "\n".join(lines)}
     context: dict[str, object] = {"action_id": action.id, "token": action.token}
+    ignore = button("Ignore", callback_url, {"op": "ignore", **context}, "default")
     if action.status is ActionStatus.AWAITING:
-        attachment["actions"] = [button("Approve", callback_url, {"op": "approve", **context}, "primary")]
+        attachment["actions"] = [button("Approve", callback_url, {"op": "approve", **context}, "primary"), ignore]
     elif action.status is ActionStatus.MANUAL:
-        attachment["actions"] = [button("Mark done", callback_url, {"op": "mark_done", **context}, "default")]
+        attachment["actions"] = [button("Mark done", callback_url, {"op": "mark_done", **context}, "default"), ignore]
+    elif action.status is ActionStatus.IGNORED:
+        attachment["actions"] = [button("Unignore", callback_url, {"op": "unignore", **context}, "default")]
     return {"text": "", "attachments": [attachment]}
 
 

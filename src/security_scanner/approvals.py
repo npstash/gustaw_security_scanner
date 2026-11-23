@@ -22,8 +22,14 @@ log = logging.getLogger(__name__)
 
 PATH = "/mattermost/action"
 MAX_BODY = 64 * 1024
-OPS = {"approve": (ActionStatus.AWAITING, ActionStatus.APPROVED),   # a fix of the pipeline
-       "mark_done": (ActionStatus.MANUAL, ActionStatus.DONE)}       # a manual fix, done by a person
+OPEN = (ActionStatus.AWAITING, ActionStatus.MANUAL)
+# The button -> the statuses before, the status after, and the reply.
+OPS: dict[str, tuple[tuple[ActionStatus, ...], ActionStatus, str]] = {
+    "approve": ((ActionStatus.AWAITING,), ActionStatus.APPROVED, "Approved at {when} by {user}."),
+    "mark_done": ((ActionStatus.MANUAL,), ActionStatus.DONE, "Marked done at {when} by {user}."),
+    "ignore": (OPEN, ActionStatus.IGNORED, "Marked to ignore at {when} by {user}."),
+    "unignore": ((ActionStatus.IGNORED,), ActionStatus.UNIGNORED, "Unignored at {when} by {user}."),
+}
 
 
 class Approvals:
@@ -59,10 +65,10 @@ class Approvals:
         if action is None or not action.token or not hmac.compare_digest(action.token, token):
             log.warning("click refused: a token does not match (action %s)", action_id[:40])
             return 403, {"ephemeral_text": "The request is not valid."}
-        old, new = OPS[op]
+        old, new, _ = OPS[op]
         self._order.acquire()  # _changed releases it
         try:
-            changed = self._store.transition(action_id, (old,), new, approved_by=user)
+            changed = self._store.transition(action_id, old, new, approved_by=user)
         except BaseException:
             self._order.release()
             raise
@@ -72,17 +78,16 @@ class Approvals:
         log.info("%s: %s by %s", op, action_id, user)
         when = stamp()
         self._later(lambda: self._changed(action_id, op, user, when))
-        return 200, {"ephemeral_text": "Queued." if op == "approve" else "Marked done."}
+        return 200, {"ephemeral_text": f"{new.value.capitalize()}."}
 
     def _changed(self, action_id: str, op: str, user: str, when: str) -> None:
         """The replies of the click, and the last state on the root post. Then the worker can start."""
         try:
             action = self._store.get(action_id)
             if action is not None and action.post_id:
+                texts = [OPS[op][2].format(when=when, user=user)]
                 if op == "approve":
-                    texts = [f"Approved at {when} by {user}.", f"Queued at {when}."]
-                else:
-                    texts = [f"Marked done at {when} by {user}."]
+                    texts.append(f"Queued at {when}.")
                 try:
                     for text in texts:
                         self._poster.post(reply(text), action.post_id)

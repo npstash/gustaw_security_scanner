@@ -119,7 +119,7 @@ def test_a_second_run_keeps_the_waiting_requests(tmp_path: Path) -> None:
     assert all('"actions"' in poster.text_of(a.post_id) and a.post_id not in poster.replies for a in first)
 
 
-def test_a_request_that_is_not_found_again_says_superseded(tmp_path: Path) -> None:
+def test_a_request_with_another_fix_of_the_same_kind_says_superseded(tmp_path: Path) -> None:
     pipeline, store, poster, runner = make(tmp_path)
     pipeline.run()
     kernel = [a for a in store.by_status(ActionStatus.AWAITING) if a.kind is FixKind.APT_UPGRADE][0]
@@ -127,7 +127,7 @@ def test_a_request_that_is_not_found_again_says_superseded(tmp_path: Path) -> No
     runner.rules.insert(0, (["docker", "run", "--rm", "--read-only"],
                    lambda argv, stdin: CommandResult(tuple(argv), 0, host if "rootfs" in argv else
                                                      json.dumps({"Results": []}), "")))
-    pipeline.run()
+    pipeline.run()                                         # openssl is another apt fix of the host
     root = json.loads(poster.text_of(kernel.post_id))["attachments"][0]
     assert root["title"] == f"host — {kernel.summary}" and root["text"].startswith("Superseded at ")
     assert "actions" not in root and kernel.post_id not in poster.replies
@@ -135,6 +135,55 @@ def test_a_request_that_is_not_found_again_says_superseded(tmp_path: Path) -> No
     assert gone is not None and gone.status is ActionStatus.SUPERSEDED
     approve(pipeline, store, poster, kernel.id)            # refused: not changed
     assert kernel.post_id not in poster.replies
+
+
+def no_findings(runner: FakeRunner) -> None:
+    empty = json.dumps({"Results": []})
+    runner.rules.insert(0, (["docker", "run", "--rm", "--read-only"],
+                            lambda argv, stdin: CommandResult(tuple(argv), 0, empty, "")))
+
+
+def test_a_request_whose_problem_is_gone_says_resolved(tmp_path: Path) -> None:
+    pipeline, store, poster, runner = make(tmp_path)
+    pipeline.run()
+    first = store.by_status(ActionStatus.AWAITING)
+    no_findings(runner)
+    pipeline.run()
+    for old in first:
+        root = json.loads(poster.text_of(old.post_id))["attachments"][0]
+        assert root["title"].startswith("✅ ") and "Resolved at " in root["text"] and "actions" not in root
+        assert poster.replies[old.post_id][-1].endswith("(not found by the scan).")
+        gone = store.get(old.id)
+        assert gone is not None and gone.status is ActionStatus.RESOLVED
+
+
+def click(store: Store, poster: FakePoster, pipeline: Pipeline, op: str, action_id: str) -> None:
+    action = store.get(action_id)
+    assert action is not None
+    approvals = Approvals(store, ("nestor",), lambda: None, poster, pipeline.posts, "http://cb", lambda work: work())
+    body = json.dumps({"user_name": "nestor",
+                       "context": {"op": op, "action_id": action.id, "token": action.token}}).encode()
+    assert approvals.handle(body)[0] == 200
+
+
+def test_an_ignored_fix_is_not_posted_again_until_unignored(tmp_path: Path) -> None:
+    pipeline, store, poster, _ = make(tmp_path)
+    pipeline.run()
+    kernel = [a for a in store.by_status(ActionStatus.AWAITING) if a.kind is FixKind.APT_UPGRADE][0]
+    click(store, poster, pipeline, "ignore", kernel.id)
+    root = json.loads(poster.text_of(kernel.post_id))["attachments"][0]
+    assert root["title"].startswith("✅ ") and [b["name"] for b in root["actions"]] == ["Unignore"]
+    assert poster.replies[kernel.post_id][-1].startswith("Marked to ignore at ")
+    posts = len(poster.messages)
+    pipeline.run()
+    assert len(poster.messages) == posts + 2               # the summary and the automatic fix; not the kernel
+    assert "Ignored: 1" in str(poster.messages[posts]["text"])
+    click(store, poster, pipeline, "unignore", kernel.id)
+    assert poster.replies[kernel.post_id][-1].startswith("Unignored at ")
+    assert not json.loads(poster.text_of(kernel.post_id))["attachments"][0]["title"].startswith("✅ ")
+    pipeline.run()
+    again = [a for a in store.by_status(ActionStatus.AWAITING) if a.key == kernel.key]
+    assert len(again) == 1 and again[0].id != kernel.id and again[0].post_id != kernel.post_id
 
 
 def test_a_new_critical_fix_that_needs_a_person_mentions(tmp_path: Path) -> None:

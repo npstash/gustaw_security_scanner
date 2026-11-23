@@ -170,7 +170,10 @@ class ActionStatus(Enum):
     RUNNING = "running"
     DONE = "done"
     FAILED = "failed"
-    SUPERSEDED = "superseded"  # a later scan proposed it again, or did not propose it any more
+    SUPERSEDED = "superseded"  # a later scan found another fix of the same kind for the same target
+    RESOLVED = "resolved"  # a later scan did not find it any more
+    IGNORED = "ignored"  # a person ignores it: a later scan does not post it again
+    UNIGNORED = "unignored"  # a person stopped to ignore it: a later scan posts it again
 
 
 @dataclass

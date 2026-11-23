@@ -24,15 +24,17 @@ One run does these steps:
    See "Risk and impact".
 6. **Plan.** An agent of the Agent Broker gets the candidates and returns declarative data: the packages of an apt fix,
    a higher risk or impact, the texts and a remark. It returns no command. See "Plan".
-7. **Superseded.** Each earlier fix that waits, and that this scan does not find again, keeps only its header
-   and "Superseded at <time>". A fix of a target that this scan could not scan stays. The service deletes no post.
+7. **Closed.** Each earlier fix that waits, and that this scan does not find again, closes. If this scan has another
+   fix of the same kind for the same target, it keeps only its header and "Superseded at <time>". Else it gets ✅
+   and "Resolved at <time> (not found by the scan)". A fix of a target that this scan could not scan stays. The
+   service deletes no post.
 8. **Summary.** Mattermost gets one line for each way to apply the fixes (automatic, approval with a service restart,
    approval with a reboot, manual), with the number of fixes by risk. Then the counts: images that wait for an
-   upstream fix, new fixes, fixes done since the last scan, and the targets that failed. A new critical fix that is
+   upstream fix, new fixes, fixes done since the last scan, ignored fixes, and the targets that failed. A new critical fix that is
    not automatic adds a mention of `mattermost.mention_on_critical`, by default `@all`.
 9. **Fixes.** Each new fix gets one post: `<target> — <summary>`, risk, impact, target, information and, for a
-   manual fix, the steps. A fix that waits has a button: **Approve**, or **Mark done** for a manual fix. A fix that
-   still waits from an earlier scan gets no new post.
+   manual fix, the steps. A fix that waits has the buttons **Approve**, or **Mark done** for a manual fix, and
+   **Ignore**. A fix that still waits from an earlier scan, or that a person ignores, gets no new post.
 10. **Automatic fixes.** The service runs the low-impact fixes after their posts.
 
 Each state change of a fix is a reply in the thread of its post. The post shows the last state.
@@ -44,8 +46,12 @@ Each state change of a fix is a reply in the thread of its post. The post shows 
 | `Started at <time>.` | The worker runs the fix |
 | `Done at <time>.` or `Failed at <time>.`, with the output of the commands | The fix ended |
 | `Marked done at <time> by <user>.` | A person did a manual fix. Its header gets ✅ |
+| `Marked to ignore at <time> by <user>.` | A person ignores the fix. Its header gets ✅, and the post gets **Unignore** |
+| `Unignored at <time> by <user>.` | The ✅ goes away. The next scan posts the fix again if it finds it |
+| `Resolved at <time> (not found by the scan).` | The scan does not find the fix any more. Its header gets ✅ |
 
-A manual fix that is marked done, and that a later scan finds again, gets a new post.
+A manual fix that is marked done, and that a later scan finds again, gets a new post. Ignore applies to one fix: a
+changed fix of the same target, e.g. a newer version, gets a new post.
 
 Risk and impact have a colour mark, because Mattermost cannot colour words. Risk: 🔴 critical, 🟠 high, 🟢 low.
 Impact: 🔴 high, 🟠 medium, 🟢 low. A time is the local time of the host, with the zone.

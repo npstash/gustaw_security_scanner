@@ -90,6 +90,9 @@ class Pipeline:
             if candidate.kind is FixKind.WAITING:
                 continue
             last = self._store.latest_by_key(candidate.key)
+            if last is not None and last.status is ActionStatus.IGNORED:
+                summary.ignored += 1
+                continue
             if last is not None and last.status in QUEUED:
                 continue  # approved already
             if (last is not None and last.status is ActionStatus.DONE and candidate.kind in REPEAT_AFTER_DONE
@@ -114,7 +117,8 @@ class Pipeline:
         critical = any(a.risk is Risk.CRITICAL and a.status is not ActionStatus.AUTO for a in new)
         summary.mention = self._settings.mattermost.mention_on_critical if critical else ""
 
-        self._supersede(run_id, {a.key for a in still_open}, set(scanned))
+        found: set[tuple[FixKind, str]] = {(c.kind, t) for c in candidates if c.kind is not FixKind.WAITING for t in c.target_ids}
+        self._close(run_id, {a.key for a in still_open}, set(scanned), found)
         self._post(summary_message(summary))
         callback = self._settings.mattermost.callback_url
         order = (ActionStatus.AUTO, ActionStatus.AWAITING, ActionStatus.MANUAL)
@@ -133,17 +137,25 @@ class Pipeline:
         log.info("run %s %s: %d findings, %d actions", run_id, status, len(findings), len(actions))
         return run_id
 
-    def _supersede(self, run_id: str, kept: set[str], scanned: set[str]) -> None:
-        """Each earlier fix that waits, and that this run does not find again, says Superseded.
+    def _close(self, run_id: str, kept: set[str], scanned: set[str], found: set[tuple[FixKind, str]]) -> None:
+        """Close each earlier open fix that this run does not find again.
 
-        A fix of a target that this run could not scan stays. A fix without a post goes silently.
+        If this run has another fix of the same kind for the same target, it is Superseded: only its header stays.
+        Else it is Resolved: a tick, a reply, and the state on its post. A fix of a target that this run could not
+        scan stays. A fix without a post closes silently.
         """
         when = stamp()
         for old in self._store.by_status(ActionStatus.AWAITING, ActionStatus.MANUAL):
             if old.run_id == run_id or old.key in kept or not set(old.target_ids) <= scanned:
                 continue
-            if self._store.transition(old.id, (old.status,), ActionStatus.SUPERSEDED) and old.post_id:
+            changed = any((old.kind, target) in found for target in old.target_ids)
+            new = ActionStatus.SUPERSEDED if changed else ActionStatus.RESOLVED
+            if not self._store.transition(old.id, (old.status,), new) or not old.post_id:
+                continue
+            if changed:
                 self._update(old.post_id, superseded_message(old, when))
+            else:
+                self.state(old, f"Resolved at {when} (not found by the scan).")
 
     def _upstream(self, targets: list[Target], findings: list[Finding]) -> dict[str, ImageUpdate]:
         """The registry check of each registry image with fixable findings (not Nextcloud AIO)."""

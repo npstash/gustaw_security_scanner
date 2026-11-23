@@ -63,3 +63,5 @@
 - 20261123-14 Nestor 2c473dae4bcf The summary has only counts and the names of the failed targets; the scan label is its local start time, e.g. 2026-11-23 19:10
 - 20261123-15 Nestor 2c473dae4bcf A new critical fix that is not automatic mentions mattermost.mention_on_critical, by default all
 - 20261123-16 Nestor 2c473dae4bcf scan --dry-run changes nothing in one run
+- 20261123-17 Nestor d29d221d6664 An earlier open fix that is not found again is Superseded if the scan has another fix of the same kind for the same target, else Resolved with a tick, a reply and its state
+- 20261123-18 Nestor d29d221d6664 Approval requests and manual fixes have an Ignore button: a tick, a reply, and the fix (its key) is not posted again; Unignore undoes it; the summary counts the ignored fixes
