@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS actions (
     approved_at TEXT NOT NULL DEFAULT '',
     dry INTEGER NOT NULL DEFAULT 0,
     status_line TEXT NOT NULL DEFAULT '',
+    approved_line TEXT NOT NULL DEFAULT '',
     description_post_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS actions_key ON actions(key);
@@ -75,6 +76,8 @@ class Store:
             columns = {row[1] for row in self._db.execute(f"PRAGMA table_info({table})").fetchall()}
             if "dry" not in columns:
                 raise StoreError(f"{path} has an old schema: delete it, then start again")
+            if table == "actions" and "approved_line" not in columns:
+                self._db.execute("ALTER TABLE actions ADD COLUMN approved_line TEXT NOT NULL DEFAULT ''")
 
     def open_by_key(self, key: str, dry: bool) -> FixAction | None:
         """The fix with this key that waits for an approval or for a person, if there is one."""
@@ -88,9 +91,11 @@ class Store:
         with self._lock:
             self._db.execute("UPDATE actions SET post_id = ? WHERE id = ?", (post_id, action_id))
 
-    def set_status_line(self, action_id: str, line: str) -> None:
+    def set_status_line(self, action_id: str, line: str, approval: bool = False) -> None:
+        """The last state change, or with ``approval`` the approval line."""
+        column = "approved_line" if approval else "status_line"
         with self._lock:
-            self._db.execute("UPDATE actions SET status_line = ? WHERE id = ?", (line, action_id))
+            self._db.execute(f"UPDATE actions SET {column} = ? WHERE id = ?", (line, action_id))
 
     def set_description_post(self, action_id: str, post_id: str) -> None:
         with self._lock:
@@ -150,14 +155,14 @@ class Store:
             self._db.execute(
                 "INSERT INTO actions(id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect,"
                 " manual_steps, finding_keys, status, token, approved_by, result, updated, remark, post_id, target_name,"
-                " target_text, dry, status_line, description_post_id)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " target_text, dry, status_line, approved_line, description_post_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (action.id, action.run_id, action.key, action.kind.value, json.dumps(list(action.target_ids)),
                  json.dumps(list(action.packages)), action.risk.value, action.impact.value, action.summary,
                  action.effect, json.dumps(list(action.manual_steps)), json.dumps(list(action.finding_keys)),
                  action.status.value, action.token, action.approved_by, action.result, now(), action.remark,
                  action.post_id, action.target_name, action.target_text, int(action.dry), action.status_line,
-                 action.description_post_id))
+                 action.approved_line, action.description_post_id))
 
     def get(self, action_id: str) -> FixAction | None:
         with self._lock:
@@ -205,19 +210,19 @@ class Store:
         with self._lock:
             cursor = self._db.execute(
                 "UPDATE actions SET status = ?, updated = ?, approved_by = '', approved_at = '', status_line = '',"
-                " description_post_id = '' WHERE id = ? AND status = ?", (first.value, now(), action_id, old.value))
+                " approved_line = '', description_post_id = '' WHERE id = ? AND status = ?", (first.value, now(), action_id, old.value))
             return cursor.rowcount == 1
 
 
 _COLUMNS = ("id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect, manual_steps, finding_keys,"
             " status, token, approved_by, result, remark, post_id, approved_at, target_name, target_text, dry,"
-            " status_line, description_post_id")
+            " status_line, approved_line, description_post_id")
 
 
 def _action(row: tuple[str | int, ...]) -> FixAction:
     (action_id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect, steps, findings, status,
      token, approved_by, result, remark, post_id, approved_at, target_name, target_text, dry, status_line,
-     description_post_id) = row
+     approved_line, description_post_id) = row
     return FixAction(
         id=str(action_id), run_id=str(run_id), key=str(key), kind=FixKind(kind),
         target_ids=tuple(str_list(json.loads(str(target_ids)), "target_ids")),
@@ -227,6 +232,6 @@ def _action(row: tuple[str | int, ...]) -> FixAction:
         finding_keys=tuple(str_list(json.loads(str(findings)), "finding_keys")),
         status=ActionStatus(status), token=str(token), approved_by=str(approved_by), result=str(result),
         remark=str(remark), post_id=str(post_id), approved_at=str(approved_at), target_name=str(target_name),
-        target_text=str(target_text), dry=bool(dry), status_line=str(status_line),
+        target_text=str(target_text), dry=bool(dry), status_line=str(status_line), approved_line=str(approved_line),
         description_post_id=str(description_post_id),
     )

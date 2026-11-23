@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from collections.abc import Callable
 
 from security_scanner.config import Settings, parse
@@ -103,9 +104,9 @@ DIGEST = "aquasec/trivy:0.76.2@sha256:" + "a" * 64
 
 
 def settings(dry: bool = True) -> Settings:
-    return parse({
+    """``dry``: as scan --dry-run."""
+    return replace(parse({
         "schedule": "22:00",
-        "dry_run": dry,
         "approvers": ["nestor"],
         "mattermost": {"base_url": "http://mattermost:8065", "channel": "home-ops:security-alerts",
                        "callback_url": "http://security_scanner:8080/mattermost/action"},
@@ -122,7 +123,7 @@ def settings(dry: bool = True) -> Settings:
                     "agents": {"claude": {"tools": ["WebSearch", "WebFetch"], "effort": "medium"},
                                "opencode": {"tools": ["webfetch", "websearch"]}}},
         "credentials": {"secrets": {"mattermost_token": {"env": "TOKEN"}}},
-    })
+    }), dry_run=dry)
 
 
 def trivy_report(*vulns: tuple[str, str, str, str, str], package_type: str = "ubuntu") -> str:

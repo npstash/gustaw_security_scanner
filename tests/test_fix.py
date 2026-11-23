@@ -115,7 +115,9 @@ def test_approve_with_the_right_token(tmp_path: Path) -> None:
     assert status == 200 and woken and not ORDER.locked()
     assert poster.replies[fix.post_id] == ["risk: 🟠 high, impact: 🟠 medium, target: -\ninfo: e"]  # the description
     root = poster.attachment(fix.post_id)
-    assert str(root["text"]).startswith("**Queued at ") and "info:" not in str(root["text"])
+    approval, queued = str(root["text"]).split("\n")
+    assert approval.startswith("**Approved at ") and approval.endswith(" by nestor.**")
+    assert queued.startswith("**Queued at ")
     assert "actions" not in root                                       # the button is gone
     approved = store.get("a1")
     assert approved is not None and approved.status is ActionStatus.APPROVED and approved.approved_by == "nestor"
@@ -183,17 +185,15 @@ def test_planner_models_choose_agent_tools_and_effort() -> None:
         planner.choose("opencode:other")
 
 
-def test_dry_run_replaces_apply_fixes() -> None:
+def test_a_dry_run_is_not_a_setting() -> None:
     raw = yaml.safe_load((PROJECT / "config" / "config.example.yaml").read_text())
     raw["trivy"]["image"] = "aquasec/trivy:0.76.2@sha256:" + "b" * 64
     raw["deployment"]["host_clone"] = "/home/u/repos/deployment_h"
     raw["deployment"]["host_home"] = "/home/u"
-    assert parse(raw).dry_run is True
-    raw["dry_run"] = False
     assert parse(raw).dry_run is False
-    raw["apply_fixes"] = True
-    with pytest.raises(ConfigError, match="replaced by dry_run"):
-        parse(raw)
+    for removed in ("dry_run", "apply_fixes"):
+        with pytest.raises(ConfigError, match="only scan --dry-run"):
+            parse({**raw, removed: True})
 
 
 class FakeApi(ApiPoster):

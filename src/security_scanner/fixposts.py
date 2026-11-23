@@ -1,7 +1,7 @@
 """The root post and the thread of each fix.
 
-The root post shows the header, one status line with the last state change, and the description while the fix is
-in a first state. The thread has only these replies: the description when the fix leaves its first state, the
+The root post shows the header, the approval line, one status line with the last other state change, and the
+description while the fix is in a first state. The thread has only these replies: the description when the fix leaves its first state, the
 commands when it starts, and the output when it ends. A refused post goes to the log; the state does not change.
 """
 from __future__ import annotations
@@ -47,15 +47,16 @@ class FixPosts:
         if post_id:
             self._store.set_post(action.id, post_id)
 
-    def change(self, action_id: str, line: str, *replies: dict[str, object]) -> None:
+    def change(self, action_id: str, line: str, *replies: dict[str, object], approval: bool = False) -> None:
         """A state change: the status line, the description reply after the first state, other replies, the root post.
 
-        Call it after the status changed in the store.
+        ``approval``: the line goes into the approval line, which stays above the status line. Call it after the
+        status changed in the store.
         """
         action = self._store.get(action_id)
         if action is None or not action.post_id:
             return
-        self._store.set_status_line(action_id, status_text(action, line))
+        self._store.set_status_line(action_id, status_text(action, line), approval)
         if action.status not in FIRST_STATES and not action.description_post_id:
             reply_id = self.post(description_reply(action), action.post_id)
             if reply_id:

@@ -215,7 +215,7 @@ class Pipeline:
                     return
                 if old == (ActionStatus.AUTO,):
                     self.fix_posts.change(action.id, f"Approved automatically at {stamp()} "
-                                                     f"(impact {action.impact.value}).")
+                                                     f"(impact {action.impact.value}).", approval=True)
                     self.fix_posts.change(action.id, f"Queued at {stamp()}.")
                 try:
                     steps = self._executor.prepare(action)

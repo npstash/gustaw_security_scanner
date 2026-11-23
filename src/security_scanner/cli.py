@@ -89,8 +89,8 @@ def main(argv: list[str] | None = None) -> int:
         except PostError as exc:
             log.error("check failed: %s", exc)
             return 1
-        log.info("configuration and secrets are valid; Mattermost user %s, channel %s; dry_run=%s",
-                 bot, settings.mattermost.channel, settings.dry_run)
+        log.info("configuration and secrets are valid; Mattermost user %s, channel %s",
+                 bot, settings.mattermost.channel)
         return 0
     if args.command == "clear":
         try:

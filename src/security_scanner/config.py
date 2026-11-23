@@ -128,7 +128,7 @@ class ExposureSettings:
 @dataclass(frozen=True)
 class Settings:
     schedule: tuple[int, int] | None  # hour, minute in the local time of the host; None: no daily scan
-    dry_run: bool  # true: each run makes dry fixes, which run no command
+    dry_run: bool  # only from scan --dry-run: the run makes dry fixes, which run no command
     approvers: tuple[str, ...]  # the Mattermost user names that can approve
     listen_host: str
     listen_port: int
@@ -195,14 +195,15 @@ def parse(raw: object) -> Settings:
         for path in hidden:
             if not _PATH.match(path) or path == "/":
                 raise ConfigError(f"trivy.hidden_paths: not a valid absolute path: {path!r}")
-        if "apply_fixes" in root:
-            raise ConfigError("apply_fixes: replaced by dry_run; apply_fixes: true is dry_run: false")
+        for removed in ("apply_fixes", "dry_run"):
+            if removed in root:
+                raise ConfigError(f"{removed}: not a setting any more; a dry run is only scan --dry-run")
         approvers = tuple(str_list(root.get("approvers"), "approvers"))
         if not approvers:
             raise ConfigError("approvers: give at least one Mattermost user name")
         settings = Settings(
             schedule=(int(match.group(1)), int(match.group(2))) if match is not None else None,
-            dry_run=as_bool(root.get("dry_run", True), "dry_run"),
+            dry_run=False,
             approvers=approvers,
             listen_host=as_str(listen.get("host", "0.0.0.0"), "listen.host"),
             listen_port=as_int(listen.get("port", 8080), "listen.port"),

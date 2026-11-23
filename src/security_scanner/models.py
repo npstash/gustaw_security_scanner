@@ -199,7 +199,8 @@ class FixAction:
     remark: str = ""  # a remark of the planner, e.g. that the fix has little value
     post_id: str = ""  # the root post of the fix in Mattermost
     dry: bool = False  # a fix of a dry run: it runs no command
-    status_line: str = ""  # the last state change, e.g. "Done at …"; empty in the first state
+    approved_line: str = ""  # the approval, e.g. "Approved at … by …"; empty without an approval
+    status_line: str = ""  # the last other state change, e.g. "Done at …"; empty in the first state
     description_post_id: str = ""  # the reply with the description, after the fix left its first state
     target_name: str = ""  # the short name for the header, e.g. host or nextcloud-aio (9 containers)
     target_text: str = ""  # each container of the targets

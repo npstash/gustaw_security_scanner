@@ -38,8 +38,9 @@ One run does these steps:
 
 ## Posts of a fix
 
-The root post has the header, one bold status line with the last state change, and the description while the fix
-waits. A new fix has no status line. The status lines:
+The root post has the header, up to two bold status lines, and the description while the fix waits. The first line
+is the approval; a fix without an approval does not have it. The second line is the last other state change. A new
+fix has no status line. The status lines:
 
 | Status line | When |
 | --- | --- |
@@ -66,7 +67,7 @@ post. Ignore applies to one fix: a changed fix of the same target, e.g. a newer 
 
 ## Dry run
 
-A dry run makes dry fixes. `dry_run: true` makes each run a dry run; `scan --dry-run` makes one dry run.
+A dry run makes dry fixes. Only `scan --dry-run` makes a dry run; the configuration has no setting for it.
 
 - A dry fix goes through all states, with its posts and its buttons. It runs no command. Its output is
   `none - dry run`.

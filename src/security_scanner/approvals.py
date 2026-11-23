@@ -91,7 +91,7 @@ class Approvals:
             if op == "unignore":
                 self._posts.reopened(action_id, description_post_id)
                 return
-            self._posts.change(action_id, OPS[op][2].format(when=when, user=user))
+            self._posts.change(action_id, OPS[op][2].format(when=when, user=user), approval=op == "approve")
             if op == "approve":
                 self._posts.change(action_id, f"Queued at {when}.")
         finally:

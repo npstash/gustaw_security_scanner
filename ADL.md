@@ -78,3 +78,5 @@
 - 20261123-29 Nestor d6af532f2916 The service deletes posts only for Unignore, for the dry fixes before a normal run, and for the command clear
 - 20261123-30 Opus-5.5 d6af532f2916 The command clear does not change the state database
 - 20261123-31 Opus-5.5 d6af532f2916 The state database has no migration from the schema without dry fixes: the service does not start with an old database
+- 20261123-32 Nestor a69cb3eae612 The root post of a fix has up to two status lines: the approval, if the fix was approved, and the last other state change
+- 20261123-33 Nestor a69cb3eae612 The configuration has no setting for a dry run; only scan --dry-run makes a dry run

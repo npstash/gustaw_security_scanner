@@ -263,13 +263,11 @@ def status_text(action: FixAction, line: str) -> str:
 
 
 def fix_message(action: FixAction, callback_url: str = "") -> dict[str, object]:
-    """The root post of a fix: the header, the status line, and the description while the fix is in a first state.
+    """The root post of a fix: the header, the approval line, the status line, and the description in a first state.
 
     A fix that waits has its buttons.
     """
-    lines: list[str] = []
-    if action.status_line:
-        lines.append(f"**{action.status_line}**")
+    lines = [f"**{line}**" for line in (action.approved_line, action.status_line) if line]
     if action.status in FIRST_STATES:
         lines.append(description(action))
     color = SUPERSEDED_COLOR if action.status is ActionStatus.SUPERSEDED else RISK_COLOR[action.risk]

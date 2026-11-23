@@ -104,8 +104,9 @@ def test_an_automatic_dry_fix_has_the_description_commands_and_output_as_replies
     assert replies[2] == "Output:\n```\nnone - dry run\n```"
     assert not any("apt-get" in " ".join(call) for call in runner.calls)  # no command ran
     assert title(poster, done.post_id).startswith("✅ [dry run] host — ")
-    root = text(poster, done.post_id)
-    assert root.startswith("**Done at ") and root.endswith(" (dry run).**") and "info:" not in root
+    approved, ended = text(poster, done.post_id).split("\n")
+    assert approved.startswith("**Approved automatically at ") and approved.endswith(" (dry run).**")
+    assert ended.startswith("**Done at ") and ended.endswith(" (dry run).**")
     assert "actions" not in poster.attachment(done.post_id)
 
 
@@ -114,12 +115,13 @@ def test_an_approved_fix_has_the_description_commands_and_output_as_replies(tmp_
     pipeline.run()
     target = store.by_status(ActionStatus.AWAITING)[0]
     click(store, poster, pipeline, "approve", target.id)
-    assert text(poster, target.post_id).startswith("**Queued at ")
+    assert text(poster, target.post_id).split("\n")[1].startswith("**Queued at ")
     before = len(poster.messages)
     assert pipeline.run_approved() == 1
     assert len(poster.messages) == before                  # no new root post
     assert kinds(poster.replies[target.post_id]) == ["description", "commands", "output"]
-    assert text(poster, target.post_id).startswith("**Done at ")
+    approved, ended = text(poster, target.post_id).split("\n")
+    assert approved.startswith("**Approved at ") and ended.startswith("**Done at ")
     assert title(poster, target.post_id).startswith("✅ ")
 
 
