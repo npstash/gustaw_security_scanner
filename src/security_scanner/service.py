@@ -66,8 +66,8 @@ class Service:
 
     def run(self) -> None:
         self._pipeline.recover()
-        approvals = Approvals(self._store, self._settings.approvers, self._wake.set, self._poster, self._pipeline.posts,
-                              self._settings.mattermost.callback_url)
+        approvals = Approvals(self._store, self._settings.approvers, self._wake.set, self._pipeline.fix_posts,
+                              self._pipeline.posts)
         server = serve(approvals, self._settings.listen_host, self._settings.listen_port)
         threading.Thread(target=self._worker, name="worker", daemon=True).start()
         try:

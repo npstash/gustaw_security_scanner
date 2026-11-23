@@ -86,14 +86,13 @@ def test_rebuild_runs_deploy_sh_as_the_user(tmp_path: Path) -> None:
     runner = FakeRunner()
     docker_inventory(runner, [container("agent_broker", "sha256:9", "agent_broker:latest", "agent_broker", "broker")],
                      [{"Id": "sha256:9", "RepoDigests": []}])
-    conf = settings(apply=False)
+    conf = settings()
     action = FixAction(id="a1", run_id="r", key="k", kind=FixKind.REBUILD, target_ids=("image-agent_broker-latest",),
                        packages=(), risk=Risk.HIGH, impact=Impact.MEDIUM, summary="s", effect="e", manual_steps=(),
                        finding_keys=())
-    outcome = Executor(runner, conf.docker, False, conf.deployment).run(action)
-    assert outcome.ok, outcome.text
-    assert "on host (user " in outcome.text
-    assert "/home/u/repos/deployment_h/gustaw_agent_broker/deploy.sh --pull" in outcome.text
+    [step] = Executor(runner, conf.docker, conf.deployment).prepare(action)
+    assert step.display.startswith("on host (user ")
+    assert step.display.endswith("/home/u/repos/deployment_h/gustaw_agent_broker/deploy.sh --pull")
 
 
 def test_the_planner_keeps_its_request_and_reply(tmp_path: Path) -> None:
@@ -115,7 +114,7 @@ def test_agent_changes_are_readable() -> None:
 
 def test_store_keeps_the_remark_and_counts_done_fixes(tmp_path: Path) -> None:
     store = Store(tmp_path / "s.db")
-    store.start_run("r1")
+    store.start_run("r1", dry=False)
     action = FixAction(id="a1", run_id="r1", key="k", kind=FixKind.APT_UPGRADE, target_ids=("host",),
                        packages=("x",), risk=Risk.LOW, impact=Impact.LOW, summary="s", effect="e", manual_steps=(),
                        finding_keys=(), status=ActionStatus.AUTO, remark="r")
@@ -123,7 +122,7 @@ def test_store_keeps_the_remark_and_counts_done_fixes(tmp_path: Path) -> None:
     store.transition("a1", (ActionStatus.AUTO,), ActionStatus.DONE, result="ok")
     stored = store.get("a1")
     assert stored is not None and stored.remark == "r"
-    assert store.done_since("2000-01-01") == 1
+    assert store.done_since("2000-01-01", dry=False) == 1 and store.done_since("2000-01-01", dry=True) == 0
 
 
 def test_the_planner_works_in_batches_and_retries(tmp_path: Path) -> None:

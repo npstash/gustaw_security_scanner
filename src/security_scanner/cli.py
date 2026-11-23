@@ -1,11 +1,13 @@
 """Command line of the service.
 
     python -m security_scanner serve   the daily scan, the approval listener and the fix worker (default)
-    python -m security_scanner scan [--model ID]
+    python -m security_scanner scan [--model ID] [--dry-run]
                                        one scan run now, with the reports and the automatic fixes; then stop.
                                        --model: another model of planner.models for this run.
+                                       --dry-run: this run makes dry fixes; they run no command.
                                        The approvals go to the listener of the running service.
     python -m security_scanner check   load the configuration and the secret; post nothing
+    python -m security_scanner clear   delete each post of the bot in the channel; the state database stays
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ from .planner import Planner
 from .registry import HttpRegistry
 from .runner import SubprocessRunner
 from .service import Service
-from .store import Store
+from .store import Store, StoreError
 
 log = logging.getLogger("security_scanner")
 PROJECT = Path(__file__).resolve().parents[2]
@@ -52,16 +54,16 @@ def _build(settings: Settings, folders: Folders) -> tuple[Store, Pipeline, ApiPo
     pipeline = Pipeline(runner, settings, folders, store, poster,
                         Planner(BrokerAsker(settings.planner, secrets.get_secret("broker_username"),
                                             secrets.get_secret("broker_password")), settings.planner.batch),
-                        Executor(runner, settings.docker, settings.apply_fixes, settings.deployment),
+                        Executor(runner, settings.docker, settings.deployment),
                         HostLock(folders.data / "host.lock"), HttpRegistry())
     return store, pipeline, poster
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="security_scanner")
-    parser.add_argument("command", nargs="?", default="serve", choices=["serve", "scan", "check"])
+    parser.add_argument("command", nargs="?", default="serve", choices=["serve", "scan", "check", "clear"])
     parser.add_argument("--model", help="scan: the planner model of this run (agent:model), one of planner.models")
-    parser.add_argument("--dry-run", action="store_true", help="scan: change nothing in this run (apply_fixes off)")
+    parser.add_argument("--dry-run", action="store_true", help="scan: make dry fixes in this run; they run no command")
     args = parser.parse_args(argv)
     folders = Folders.from_env(environment())
     _logging("INFO", None)
@@ -74,10 +76,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             if args.command != "scan":
                 raise ConfigError("--dry-run works only with scan")
-            settings = replace(settings, apply_fixes=False)
+            settings = replace(settings, dry_run=True)
         _logging(settings.log_level, folders)
         store, pipeline, poster = _build(settings, folders)
-    except (ConfigError, secrets_proxy.SecretError, dependencies.DependencyError, PostError, OSError) as exc:
+    except (ConfigError, secrets_proxy.SecretError, dependencies.DependencyError, PostError, StoreError,
+            OSError) as exc:
         log.error("start failed: %s", exc)
         return 1
     if args.command == "check":
@@ -86,8 +89,16 @@ def main(argv: list[str] | None = None) -> int:
         except PostError as exc:
             log.error("check failed: %s", exc)
             return 1
-        log.info("configuration and secrets are valid; Mattermost user %s, channel %s; apply_fixes=%s",
-                 bot, settings.mattermost.channel, settings.apply_fixes)
+        log.info("configuration and secrets are valid; Mattermost user %s, channel %s; dry_run=%s",
+                 bot, settings.mattermost.channel, settings.dry_run)
+        return 0
+    if args.command == "clear":
+        try:
+            count = poster.delete_own_posts()
+        except PostError as exc:
+            log.error("clear failed: %s", exc)
+            return 1
+        log.info("deleted %d posts of the bot in the channel %s", count, settings.mattermost.channel)
         return 0
     if args.command == "scan":
         pipeline.run()

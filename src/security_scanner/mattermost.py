@@ -14,7 +14,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .models import ActionStatus, FixAction, FixKind, Impact, Risk
+from .models import FIRST_STATES, ActionStatus, FixAction, Impact, Risk
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +39,10 @@ class Poster(ABC):
     @abstractmethod
     def update(self, post_id: str, payload: dict[str, object]) -> None:
         """Replace the message and its attachments. Raise PostError."""
+
+    @abstractmethod
+    def delete(self, post_id: str) -> None:
+        """Delete a post. A root post takes its replies with it. Raise PostError."""
 
 
 class ApiPoster(Poster):
@@ -108,6 +112,39 @@ class ApiPoster(Poster):
         body.setdefault("props", {"attachments": []})
         self._call("PUT", f"/api/v4/posts/{urllib.parse.quote(post_id)}/patch", body)
 
+    def delete(self, post_id: str) -> None:
+        self._call("DELETE", f"/api/v4/posts/{urllib.parse.quote(post_id)}")
+
+    def delete_own_posts(self) -> int:
+        """Delete each post of the bot in the channel: the root posts first, then the other replies. Give the number."""
+        me = self._call("GET", "/api/v4/users/me")
+        bot = me.get("id") if isinstance(me, dict) else None
+        if not isinstance(bot, str):
+            raise PostError("Mattermost gave no user ID")
+        roots: list[str] = []
+        replies: list[tuple[str, str]] = []  # (post ID, root ID)
+        page = 0
+        while True:
+            found = self._call("GET", f"/api/v4/channels/{self._channel_of()}/posts?page={page}&per_page=200")
+            posts = found.get("posts") if isinstance(found, dict) else None
+            if not isinstance(posts, dict) or not posts:
+                break
+            for post in posts.values():
+                if isinstance(post, dict) and post.get("user_id") == bot and isinstance(post.get("id"), str):
+                    root = post.get("root_id")
+                    if isinstance(root, str) and root:
+                        replies.append((post["id"], root))
+                    else:
+                        roots.append(post["id"])
+            page += 1
+        for post_id in roots:
+            self.delete(post_id)
+        own = set(roots)
+        rest = [post_id for post_id, root in replies if root not in own]
+        for post_id in rest:
+            self.delete(post_id)
+        return len(roots) + len(rest)
+
 
 def row_of(action: FixAction) -> str:
     """The row of the summary for an open fix."""
@@ -152,6 +189,10 @@ IMPACT_ICON = {Impact.HIGH: "🔴", Impact.MEDIUM: "🟠", Impact.LOW: "🟢"}
 ORDER = {Risk.CRITICAL: 0, Risk.HIGH: 1, Risk.LOW: 2}
 IMPACT_ORDER = {Impact.HIGH: 0, Impact.MEDIUM: 1, Impact.LOW: 2}
 DONE_MARK = "✅ "
+FAILED_MARK = "❗ "
+DRY_MARK = "[dry run] "
+SUPERSEDED_COLOR = "#8e8e8e"
+OUTPUT_LIMIT = 3500
 
 
 def risk_text(risk: Risk) -> str:
@@ -192,25 +233,48 @@ def button(label: str, callback_url: str, context: dict[str, object], style: str
 
 
 def header(action: FixAction) -> str:
-    """The name of the target first, e.g. "agent_broker — Rebuild the image …"."""
-    ticked = action.status in (ActionStatus.IGNORED, ActionStatus.RESOLVED) or (
-        action.kind is FixKind.MANUAL and action.status is ActionStatus.DONE)
-    marked = DONE_MARK if ticked else ""
-    return f"{marked}{action.target_name or '-'} — {action.summary}"
+    """The name of the target first, e.g. "agent_broker — Rebuild the image …". A mark shows the end state."""
+    if action.status in (ActionStatus.DONE, ActionStatus.IGNORED, ActionStatus.RESOLVED):
+        mark = DONE_MARK
+    elif action.status is ActionStatus.FAILED:
+        mark = FAILED_MARK
+    else:
+        mark = ""
+    return f"{mark}{DRY_MARK if action.dry else ''}{action.target_name or '-'} — {action.summary}"
 
 
-def fix_message(action: FixAction, callback_url: str = "", state: str = "") -> dict[str, object]:
-    """The root post of a fix. ``state`` is the last state, e.g. "Done at …". A waiting fix has its button."""
+def description(action: FixAction) -> str:
+    """Risk, impact, target, information and, for a manual fix, the steps."""
     lines = [f"risk: {risk_text(action.risk)}, impact: {impact_text(action.impact)}, "
              f"target: {action.target_text or '-'}",
              f"info: {action.effect}" + (f" *Remark: {action.remark}*" if action.remark else "")]
     if action.manual_steps:
         lines.append("steps:")
         lines += [f"{i}. {step}" for i, step in enumerate(action.manual_steps, 1)]
-    if state:
-        lines += ["", f"**{state}**"]
-    attachment: dict[str, object] = {"fallback": header(action), "color": RISK_COLOR[action.risk],
-                                     "title": header(action), "text": "\n".join(lines)}
+    return "\n".join(lines)
+
+
+def status_text(action: FixAction, line: str) -> str:
+    """The status line of a fix. A dry fix gets "(dry run)" before the last full stop."""
+    if not action.dry:
+        return line
+    base = line[:-1] if line.endswith(".") else line
+    return f"{base} (dry run)."
+
+
+def fix_message(action: FixAction, callback_url: str = "") -> dict[str, object]:
+    """The root post of a fix: the header, the status line, and the description while the fix is in a first state.
+
+    A fix that waits has its buttons.
+    """
+    lines: list[str] = []
+    if action.status_line:
+        lines.append(f"**{action.status_line}**")
+    if action.status in FIRST_STATES:
+        lines.append(description(action))
+    color = SUPERSEDED_COLOR if action.status is ActionStatus.SUPERSEDED else RISK_COLOR[action.risk]
+    attachment: dict[str, object] = {"fallback": header(action), "color": color, "title": header(action),
+                                     "text": "\n".join(lines)}
     context: dict[str, object] = {"action_id": action.id, "token": action.token}
     ignore = button("Ignore", callback_url, {"op": "ignore", **context}, "default")
     if action.status is ActionStatus.AWAITING:
@@ -222,23 +286,26 @@ def fix_message(action: FixAction, callback_url: str = "", state: str = "") -> d
     return {"text": "", "attachments": [attachment]}
 
 
-def superseded_message(action: FixAction, when: str) -> dict[str, object]:
-    """A fix that waited and is not open any more: only its header stays."""
-    attachment: dict[str, object] = {"fallback": header(action), "color": "#8e8e8e", "title": header(action),
-                                     "text": f"Superseded at {when}."}
-    return {"text": "", "attachments": [attachment]}
-
-
 def stamp(moment: datetime | None = None) -> str:
     """A time for the messages: the local time of the host, with the zone, e.g. 2026-11-23 22:04 CET."""
     return (moment or datetime.now()).astimezone().strftime("%Y-%m-%d %H:%M %Z")
 
 
-def reply(text: str) -> dict[str, object]:
-    """A reply in the thread of a fix: one state change."""
-    return {"text": text}
+def description_reply(action: FixAction) -> dict[str, object]:
+    """The reply that keeps the description after the fix left its first state."""
+    return {"text": description(action)}
 
 
-def output_reply(state: str, text: str) -> dict[str, object]:
-    body = text if len(text) < 3500 else text[:3500] + "\n…"
-    return {"text": f"{state}\n```\n{body}\n```"}
+def _block(title: str, text: str) -> dict[str, object]:
+    body = text if len(text) < OUTPUT_LIMIT else text[:OUTPUT_LIMIT] + "\n…"
+    return {"text": f"{title}\n```\n{body}\n```"}
+
+
+def commands_reply(commands: list[str]) -> dict[str, object]:
+    """The reply with the commands of a fix, one in each line, when the fix starts."""
+    return _block("Commands:", "\n".join(commands))
+
+
+def output_reply(text: str) -> dict[str, object]:
+    """The reply with the output of a fix, when the fix ends."""
+    return _block("Output:", text)

@@ -42,10 +42,11 @@ class FakePoster(Poster):
     """Keeps the posts of the channel: post ID -> message, and the replies of each root post."""
 
     def __init__(self) -> None:
-        self.messages: list[dict[str, object]] = []  # each root post, in order
+        self.messages: list[dict[str, object]] = []  # each root post, in order, also a deleted one
         self.channel: dict[str, dict[str, object]] = {}
-        self.replies: dict[str, list[str]] = {}  # root post ID -> the texts of its replies
-        self.log: list[tuple[str, str]] = []  # (post, reply or update; the post ID)
+        self._replies: dict[str, tuple[str, str]] = {}  # reply ID -> (root post ID, text)
+        self.deleted: list[str] = []
+        self.log: list[tuple[str, str]] = []  # (post, reply, update or delete; the post ID)
         self._next = 0
 
     def post(self, payload: dict[str, object], root_id: str = "") -> str:
@@ -53,7 +54,7 @@ class FakePoster(Poster):
         post_id = f"p{self._next}"
         if root_id:
             assert root_id in self.channel, root_id
-            self.replies.setdefault(root_id, []).append(str(payload["text"]))
+            self._replies[post_id] = (root_id, str(payload["text"]))
             self.log.append(("reply", root_id))
         else:
             self.messages.append(payload)
@@ -66,6 +67,31 @@ class FakePoster(Poster):
         self.channel[post_id] = payload
         self.log.append(("update", post_id))
 
+    def delete(self, post_id: str) -> None:
+        """A root post takes its replies with it, as in Mattermost."""
+        assert post_id in self.channel or post_id in self._replies, post_id
+        self.channel.pop(post_id, None)
+        self._replies.pop(post_id, None)
+        for reply_id in [r for r, (root, _) in self._replies.items() if root == post_id]:
+            del self._replies[reply_id]
+        self.deleted.append(post_id)
+        self.log.append(("delete", post_id))
+
+    @property
+    def replies(self) -> dict[str, list[str]]:
+        """Root post ID -> the texts of its replies, in order."""
+        result: dict[str, list[str]] = {}
+        for root, text in self._replies.values():
+            result.setdefault(root, []).append(text)
+        return result
+
+    def attachment(self, post_id: str) -> dict[str, object]:
+        attachments = self.channel[post_id]["attachments"]
+        assert isinstance(attachments, list)
+        first = attachments[0]
+        assert isinstance(first, dict)
+        return first
+
     def text_of(self, post_id: str) -> str:
         return json.dumps(self.channel[post_id], ensure_ascii=False)
 
@@ -76,10 +102,10 @@ class FakePoster(Poster):
 DIGEST = "aquasec/trivy:0.76.2@sha256:" + "a" * 64
 
 
-def settings(apply: bool = False) -> Settings:
+def settings(dry: bool = True) -> Settings:
     return parse({
         "schedule": "22:00",
-        "apply_fixes": apply,
+        "dry_run": dry,
         "approvers": ["nestor"],
         "mattermost": {"base_url": "http://mattermost:8065", "channel": "home-ops:security-alerts",
                        "callback_url": "http://security_scanner:8080/mattermost/action"},

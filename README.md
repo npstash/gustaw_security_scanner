@@ -25,39 +25,66 @@ One run does these steps:
 6. **Plan.** An agent of the Agent Broker gets the candidates and returns declarative data: the packages of an apt fix,
    a higher risk or impact, the texts and a remark. It returns no command. See "Plan".
 7. **Closed.** Each earlier fix that waits, and that this scan does not find again, closes. If this scan has another
-   fix of the same kind for the same target, it keeps only its header and "Superseded at <time>". Else it gets ✅
-   and "Resolved at <time> (not found by the scan)". A fix of a target that this scan could not scan stays. The
-   service deletes no post.
+   fix of the same kind for the same target, it is "Superseded at <time>". Else it gets ✅ and "Resolved at <time>
+   (not found by the scan)". A fix of a target that this scan could not scan stays.
 8. **Summary.** Mattermost gets one line for each way to apply the fixes (automatic, approval with a service restart,
    approval with a reboot, manual), with the number of fixes by risk. Then the counts: images that wait for an
    upstream fix, new fixes, fixes done since the last scan, ignored fixes, and the targets that failed. A new critical fix that is
    not automatic adds a mention of `mattermost.mention_on_critical`, by default `@all`.
-9. **Fixes.** Each new fix gets one post: `<target> — <summary>`, risk, impact, target, information and, for a
-   manual fix, the steps. A fix that waits has the buttons **Approve**, or **Mark done** for a manual fix, and
-   **Ignore**. A fix that still waits from an earlier scan, or that a person ignores, gets no new post.
+9. **Fixes.** Each new fix gets one post: `<target> — <summary>`, then its description: risk, impact, target,
+   information and, for a manual fix, the steps. A fix that waits has the buttons **Approve**, or **Mark done** for a
+   manual fix, and **Ignore**. A fix that still waits from an earlier scan, or that a person ignores, gets no new post.
 10. **Automatic fixes.** The service runs the low-impact fixes after their posts.
 
-Each state change of a fix is a reply in the thread of its post. The post shows the last state.
+## Posts of a fix
 
-| Reply | When |
+The root post has the header, one bold status line with the last state change, and the description while the fix
+waits. A new fix has no status line. The status lines:
+
+| Status line | When |
 | --- | --- |
 | `Approved at <time> by <user>.` or `Approved automatically at <time> (impact low).` | The approval |
 | `Queued at <time>.` | The fix waits for the worker |
 | `Started at <time>.` | The worker runs the fix |
-| `Done at <time>.` or `Failed at <time>.`, with the output of the commands | The fix ended |
+| `Done at <time>.` or `Failed at <time>.` | The fix ended. The header gets ✅, or ❗ for a failure |
 | `Marked done at <time> by <user>.` | A person did a manual fix. Its header gets ✅ |
 | `Marked to ignore at <time> by <user>.` | A person ignores the fix. Its header gets ✅, and the post gets **Unignore** |
-| `Unignored at <time> by <user>.` | The ✅ goes away. The next scan posts the fix again if it finds it |
 | `Resolved at <time> (not found by the scan).` | The scan does not find the fix any more. Its header gets ✅ |
+| `Superseded at <time>.` | The scan has another fix of the same kind for the same target |
 
-A manual fix that is marked done, and that a later scan finds again, gets a new post. Ignore applies to one fix: a
-changed fix of the same target, e.g. a newer version, gets a new post.
+The thread of the root post has only these replies:
+
+| Reply | When |
+| --- | --- |
+| The description | The fix leaves its first state: approved, marked done, ignored, resolved or superseded. The root post loses it |
+| `Commands:`, one command in each line | The fix starts |
+| `Output:`, the output of the commands | The fix ended |
+
+**Unignore** puts the fix back into its first state: the root post gets its description and its buttons again, and
+the description reply is deleted. A manual fix that is marked done, and that a later scan finds again, gets a new
+post. Ignore applies to one fix: a changed fix of the same target, e.g. a newer version, gets a new post.
+
+## Dry run
+
+A dry run makes dry fixes. `dry_run: true` makes each run a dry run; `scan --dry-run` makes one dry run.
+
+- A dry fix goes through all states, with its posts and its buttons. It runs no command. Its output is
+  `none - dry run`.
+- A dry fix has `[dry run]` before its header, and `(dry run)` in each status line. The summary of a dry run has
+  "(dry run)" in its title.
+- Normal fixes and dry fixes do not see each other. A dry run does not close, count or post again a normal fix, and
+  a normal run does not see a dry fix. Dry runs see each other.
+- A normal fix runs its commands also during a dry run.
+- A normal run first deletes the dry fixes, their posts, and the dry runs with their summaries.
+
+`python -m security_scanner clear` deletes each post of the bot in the channel. It does not change the state
+database.
 
 Risk and impact have a colour mark, because Mattermost cannot colour words. Risk: 🔴 critical, 🟠 high, 🟢 low.
 Impact: 🔴 high, 🟠 medium, 🟢 low. A time is the local time of the host, with the zone.
 
 The service runs a scan each day at `schedule`; `schedule: off` turns the daily scan off. `python -m security_scanner scan`
-runs one scan now. `scan --dry-run` runs one scan that changes nothing.
+runs one scan now. `scan --dry-run` runs one dry run (see "Dry run").
 
 ## Risk and impact
 
@@ -93,7 +120,7 @@ checked values: package names, or the Compose labels of the current containers o
 
 - The host commands run in a short-lived privileged container of this image, with `nsenter` into the namespaces
   of the host.
-- With `apply_fixes: false`, each fix only reports its commands.
+- A dry fix runs no command (see "Dry run").
 - A `pull_recreate` or `aio_update` fix that is done is not proposed again for the same image.
 - A fix that waits for an approval or for a person is not proposed again. Its post stays.
 

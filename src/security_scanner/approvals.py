@@ -1,4 +1,4 @@
-"""The listener of the Mattermost buttons: Approve, and Mark done of a manual fix.
+"""The listener of the Mattermost buttons: Approve, Mark done of a manual fix, Ignore and Unignore.
 
 Mattermost posts the context of the button and the user name. The listener accepts a request only if the token
 of each action matches, and the user is an approver. Mattermost does not show the context of a button to the
@@ -14,8 +14,9 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .jsonutil import as_dict, as_str
-from .mattermost import PostError, Poster, fix_message, reply, stamp
-from .models import ActionStatus
+from .fixposts import FixPosts
+from .mattermost import stamp
+from .models import ActionStatus, FixKind
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -23,26 +24,25 @@ log = logging.getLogger(__name__)
 PATH = "/mattermost/action"
 MAX_BODY = 64 * 1024
 OPEN = (ActionStatus.AWAITING, ActionStatus.MANUAL)
-# The button -> the statuses before, the status after, and the reply.
-OPS: dict[str, tuple[tuple[ActionStatus, ...], ActionStatus, str]] = {
+# The button -> the statuses before, the status after, and the status line. Unignore puts the fix back into its
+# first state: it has no status line.
+OPS: dict[str, tuple[tuple[ActionStatus, ...], ActionStatus | None, str]] = {
     "approve": ((ActionStatus.AWAITING,), ActionStatus.APPROVED, "Approved at {when} by {user}."),
     "mark_done": ((ActionStatus.MANUAL,), ActionStatus.DONE, "Marked done at {when} by {user}."),
     "ignore": (OPEN, ActionStatus.IGNORED, "Marked to ignore at {when} by {user}."),
-    "unignore": ((ActionStatus.IGNORED,), ActionStatus.UNIGNORED, "Unignored at {when} by {user}."),
+    "unignore": ((ActionStatus.IGNORED,), None, ""),
 }
 
 
 class Approvals:
-    def __init__(self, store: Store, approvers: tuple[str, ...], wake: Callable[[], None], poster: Poster,
-                 order: threading.Lock, callback_url: str,
-                 later: Callable[[Callable[[], None]], None] | None = None) -> None:
-        """``order`` is the lock of the fix posts of the pipeline: a fix starts only after its reply Queued."""
+    def __init__(self, store: Store, approvers: tuple[str, ...], wake: Callable[[], None], posts: FixPosts,
+                 order: threading.Lock, later: Callable[[Callable[[], None]], None] | None = None) -> None:
+        """``order`` is the lock of the fix posts of the pipeline: a fix starts only after its state Queued."""
         self._store = store
         self._approvers = approvers
         self._wake = wake
-        self._poster = poster
+        self._posts = posts
         self._order = order
-        self._callback_url = callback_url
         self._later = later or _thread  # posts change after the reply to Mattermost
 
     def handle(self, body: bytes) -> tuple[int, dict[str, object]]:
@@ -68,7 +68,11 @@ class Approvals:
         old, new, _ = OPS[op]
         self._order.acquire()  # _changed releases it
         try:
-            changed = self._store.transition(action_id, old, new, approved_by=user)
+            if new is None:
+                first = ActionStatus.MANUAL if action.kind is FixKind.MANUAL else ActionStatus.AWAITING
+                changed = self._store.reset(action_id, ActionStatus.IGNORED, first)
+            else:
+                changed = self._store.transition(action_id, old, new, approved_by=user)
         except BaseException:
             self._order.release()
             raise
@@ -77,23 +81,19 @@ class Approvals:
             return 200, {"ephemeral_text": f"Not changed: the fix is {action.status.value}."}
         log.info("%s: %s by %s", op, action_id, user)
         when = stamp()
-        self._later(lambda: self._changed(action_id, op, user, when))
-        return 200, {"ephemeral_text": f"{new.value.capitalize()}."}
+        description_post_id = action.description_post_id
+        self._later(lambda: self._changed(action_id, op, user, when, description_post_id))
+        return 200, {"ephemeral_text": f"{new.value.capitalize()}." if new is not None else "Unignored."}
 
-    def _changed(self, action_id: str, op: str, user: str, when: str) -> None:
-        """The replies of the click, and the last state on the root post. Then the worker can start."""
+    def _changed(self, action_id: str, op: str, user: str, when: str, description_post_id: str) -> None:
+        """The state changes of the click on the post of the fix. Then the worker can start."""
         try:
-            action = self._store.get(action_id)
-            if action is not None and action.post_id:
-                texts = [OPS[op][2].format(when=when, user=user)]
-                if op == "approve":
-                    texts.append(f"Queued at {when}.")
-                try:
-                    for text in texts:
-                        self._poster.post(reply(text), action.post_id)
-                    self._poster.update(action.post_id, fix_message(action, self._callback_url, texts[-1]))
-                except PostError as exc:
-                    log.error("post: %s", exc)
+            if op == "unignore":
+                self._posts.reopened(action_id, description_post_id)
+                return
+            self._posts.change(action_id, OPS[op][2].format(when=when, user=user))
+            if op == "approve":
+                self._posts.change(action_id, f"Queued at {when}.")
         finally:
             self._order.release()
         if op == "approve":

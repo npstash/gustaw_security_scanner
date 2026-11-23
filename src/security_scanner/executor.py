@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 SAFE_PATH = re.compile(r"^/[A-Za-z0-9_./-]{1,300}$")
+DRY_OUTPUT = "none - dry run"  # the output of a dry fix
 APT_ENV = ["env", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=l", "NEEDRESTART_SUSPEND=1"]
 APT_OPTIONS = ["-o", "DPkg::Lock::Timeout=900", "-o", "Dpkg::Options::=--force-confdef",
                "-o", "Dpkg::Options::=--force-confold"]
@@ -55,11 +56,10 @@ class Outcome:
 
 
 class Executor:
-    def __init__(self, runner: CommandRunner, docker: DockerSettings, apply: bool,
+    def __init__(self, runner: CommandRunner, docker: DockerSettings,
                  deployment: DeploymentSettings | None = None) -> None:
         self._runner = runner
         self._docker = docker
-        self._apply = apply
         self._deployment = deployment
 
     def host(self, action: FixAction, command: list[str]) -> list[str]:
@@ -139,18 +139,20 @@ class Executor:
                           name, "/daily-backup.sh"), 7200)]
         raise FixError(f"the kind {action.kind.value} has no command")
 
-    def run(self, action: FixAction) -> Outcome:
+    def prepare(self, action: FixAction) -> list[Step]:
+        """The commands of the action, from the current containers. Raise FixError."""
         try:
             needs_targets = action.kind in (FixKind.PULL_RECREATE, FixKind.REBUILD)
             targets = collect(self._runner) if needs_targets else []
-            steps = self.steps(action, targets)
-        except (FixError, RuntimeError, ValueError) as exc:
-            return Outcome(False, f"not started: {exc}")
+        except (RuntimeError, ValueError) as exc:
+            raise FixError(str(exc)) from exc
+        return self.steps(action, targets)
+
+    def execute(self, action: FixAction, steps: list[Step]) -> Outcome:
+        """Run the commands, one after the other. A dry fix runs no command."""
+        if action.dry:
+            return Outcome(True, DRY_OUTPUT)
         lines: list[str] = []
-        if not self._apply:
-            lines.append("dry run (apply_fixes: false). The commands:")
-            lines += ["  " + step.display for step in steps]
-            return Outcome(True, "\n".join(lines))
         for step in steps:
             log.info("fix %s: %s", action.id, " ".join(step.argv))
             result = self._runner.run(list(step.argv), timeout=step.timeout)

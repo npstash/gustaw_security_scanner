@@ -4,8 +4,9 @@
 # The daily scan, HH:MM in the local time of the host, or off: no daily scan; `scan` runs one by hand.
 schedule: "22:00"
 
-# false: the fixes only report their commands (dry run). true: the fixes change the host and the containers.
-apply_fixes: false
+# true: each run makes dry fixes; they go through all states and run no command. false: the fixes change the host
+# and the containers. `scan --dry-run` makes one dry run.
+dry_run: true
 
 # The Mattermost user names that can approve a fix.
 approvers:

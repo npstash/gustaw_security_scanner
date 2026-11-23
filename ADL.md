@@ -65,3 +65,16 @@
 - 20261123-16 Nestor 2c473dae4bcf scan --dry-run changes nothing in one run
 - 20261123-17 Nestor d29d221d6664 An earlier open fix that is not found again is Superseded if the scan has another fix of the same kind for the same target, else Resolved with a tick, a reply and its state
 - 20261123-18 Nestor d29d221d6664 Approval requests and manual fixes have an Ignore button: a tick, a reply, and the fix (its key) is not posted again; Unignore undoes it; the summary counts the ignored fixes
+- 20261123-19 Nestor d6af532f2916 The root post of a fix has the header, one status line with the last state change, and the description while the fix waits; a new fix has no status line
+- 20261123-20 Nestor d6af532f2916 The thread of a fix has only three replies: the description when the fix leaves its first state, the commands when it starts, and the output when it ends
+- 20261123-21 Nestor d6af532f2916 A done, ignored or resolved fix has a tick in its header; a failed fix has an exclamation mark
+- 20261123-22 Nestor d6af532f2916 Unignore puts the fix back into its first state and deletes its description reply
+- 20261123-23 Nestor d6af532f2916 dry_run replaces apply_fixes; scan --dry-run makes one dry run
+- 20261123-24 Nestor d6af532f2916 A fix of a dry run is a dry fix: it goes through all states, runs no command, and its output is "none - dry run"
+- 20261123-25 Nestor d6af532f2916 Normal fixes and dry fixes do not see each other; dry runs see each other; a normal fix runs its commands also during a dry run
+- 20261123-26 Nestor d6af532f2916 A normal run first deletes the dry fixes, their posts, and the dry runs with their summaries
+- 20261123-27 Nestor d6af532f2916 A dry fix has "[dry run]" before its header and "(dry run)" in each status line; a dry run posts to the main channel and mentions like a normal run
+- 20261123-28 Nestor d6af532f2916 The command clear deletes each post of the bot in the channel
+- 20261123-29 Nestor d6af532f2916 The service deletes posts only for Unignore, for the dry fixes before a normal run, and for the command clear
+- 20261123-30 Opus-5.5 d6af532f2916 The command clear does not change the state database
+- 20261123-31 Opus-5.5 d6af532f2916 The state database has no migration from the schema without dry fixes: the service does not start with an old database

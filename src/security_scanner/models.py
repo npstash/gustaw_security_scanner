@@ -173,7 +173,10 @@ class ActionStatus(Enum):
     SUPERSEDED = "superseded"  # a later scan found another fix of the same kind for the same target
     RESOLVED = "resolved"  # a later scan did not find it any more
     IGNORED = "ignored"  # a person ignores it: a later scan does not post it again
-    UNIGNORED = "unignored"  # a person stopped to ignore it: a later scan posts it again
+
+
+# The first states of a fix: its root post shows its description and no status line.
+FIRST_STATES = (ActionStatus.PLANNED, ActionStatus.AUTO, ActionStatus.AWAITING, ActionStatus.MANUAL)
 
 
 @dataclass
@@ -194,7 +197,10 @@ class FixAction:
     finding_keys: tuple[str, ...]
     status: ActionStatus = ActionStatus.PLANNED
     remark: str = ""  # a remark of the planner, e.g. that the fix has little value
-    post_id: str = ""  # the root post of the fix in Mattermost; its thread has the state changes
+    post_id: str = ""  # the root post of the fix in Mattermost
+    dry: bool = False  # a fix of a dry run: it runs no command
+    status_line: str = ""  # the last state change, e.g. "Done at …"; empty in the first state
+    description_post_id: str = ""  # the reply with the description, after the fix left its first state
     target_name: str = ""  # the short name for the header, e.g. host or nextcloud-aio (9 containers)
     target_text: str = ""  # each container of the targets
     token: str = ""
