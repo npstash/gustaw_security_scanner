@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 from dataclasses import replace
 from datetime import datetime
@@ -13,7 +14,7 @@ from fakes import FakePoster, FakeRunner, container, docker_inventory, settings
 
 from security_scanner.approvals import Approvals
 from security_scanner.config import ConfigError, parse
-from security_scanner.executor import Executor, FixError
+from security_scanner.executor import REMOVE_OLD_KERNELS, Executor, FixError
 from security_scanner.fixposts import FixPosts
 from security_scanner.mattermost import ApiPoster
 from security_scanner.models import ActionStatus, FixAction, FixKind, Impact, Risk
@@ -40,6 +41,42 @@ def test_apt_fix_runs_only_apt_in_the_host_namespaces() -> None:
     assert install[install.index("--") + 1:][:1] == ["env"]
     assert install[-1] == "openssl" and "--only-upgrade" in install
     assert "NEEDRESTART_MODE=l" in install
+
+
+def test_a_kernel_fix_removes_the_old_kernels_and_other_apt_fixes_do_not() -> None:
+    executor = Executor(FakeRunner(), settings().docker)
+    kernel = [step.display for step in executor.steps(action(packages=("linux-generic", "linux-image-generic")), [])]
+    assert len(kernel) == 4 and kernel[2].startswith("on host (root): env ") and "sh -c set -eu;" in kernel[2]
+    assert kernel[3] == "on host (root): test -f /run/reboot-required"
+    assert len(executor.steps(action(packages=("openssl",)), [])) == 3
+
+
+def stub(folder: Path, name: str, script: str) -> None:
+    path = folder / name
+    path.write_text("#!/bin/sh\n" + script)
+    path.chmod(0o755)
+
+
+@pytest.mark.parametrize(("running", "removed"), [
+    ("7.0.0-43-generic", "linux-headers-7.0.0-38 linux-image-7.0.0-38-generic linux-modules-7.0.0-38-generic"
+                         " linux-headers-7.0.0-42 linux-image-7.0.0-42-generic"),
+    ("7.0.0-38-generic", "linux-headers-7.0.0-42 linux-image-7.0.0-42-generic"),
+])
+def test_the_old_kernels_are_all_except_the_running_and_the_newest(tmp_path: Path, running: str, removed: str) -> None:
+    installed = ["linux-headers-7.0.0-38", "linux-image-7.0.0-38-generic", "linux-modules-7.0.0-38-generic",
+                 "linux-headers-7.0.0-42", "linux-image-7.0.0-42-generic",
+                 "linux-image-7.0.0-43-generic", "linux-headers-7.0.0-43", "linux-headers-generic",
+                 "linux-image-generic", "linux-libc-dev", "linux-tools-common", "linux-firmware"]
+    lines = "\n".join(f"ii  {name}" for name in installed) + "\nrc  linux-image-7.0.0-50-generic"
+    stub(tmp_path, "dpkg-query", f"printf '%s\\n' '{lines}'\n")
+    stub(tmp_path, "uname", f"echo {running}\n")
+    stub(tmp_path, "apt-get", f'echo "$@" > {tmp_path}/purged\n')
+    result = subprocess.run(["sh", "-c", REMOVE_OLD_KERNELS], env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+                            capture_output=True, text=True, check=True)
+    assert result.stdout.startswith("Remove: ")
+    purged = (tmp_path / "purged").read_text().split()
+    assert purged[:5] == ["purge", "-y", "-q", "-o", "DPkg::Lock::Timeout=900"]
+    assert " ".join(purged[5:]) == removed
 
 
 def test_apt_fix_refuses_a_bad_package_name() -> None:

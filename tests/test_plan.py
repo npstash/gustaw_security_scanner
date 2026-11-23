@@ -37,6 +37,7 @@ def test_candidates_follow_the_impact_rules() -> None:
                image("aio1", "ghcr.io/nextcloud-releases/aio-apache:latest"),
                image("aio2", "ghcr.io/nextcloud-releases/aio-redis:latest")]
     findings = [f("host", "openssl", "HIGH"), f("host", "linux-image-6.8.0-1-generic", "CRITICAL"),
+                f("host", "linux-headers-6.8.0-1", "HIGH"),
                 f("host", "containerd.io", "LOW"), f("host", "requests", "HIGH", package_type="python-pkg"),
                 f("host", "zlib", "LOW", fixed=""),
                 f("ollama", "glibc", "HIGH"), f("mm", "x", "LOW"), f("caddy", "musl", "HIGH", package_type="alpine"),
@@ -56,7 +57,10 @@ def test_candidates_follow_the_impact_rules() -> None:
     by_target = {(c.target_ids[0], c.kind): c for c in cands}
     packages = [c for c in cands if c.kind is FixKind.APT_UPGRADE and c.impact is Impact.LOW][0]
     assert packages.packages == ("openssl",) and packages.risk is Risk.HIGH
-    reboot = [c for c in cands if c.packages == ("linux-image-6.8.0-1-generic",)][0]
+    # A package of one kernel version never gets a newer version: the fix upgrades the kernel meta packages.
+    reboot = [c for c in cands if "linux-image-generic" in c.packages][0]
+    assert reboot.packages == ("linux-generic", "linux-headers-generic", "linux-image-generic", "linux-tools-generic")
+    assert len(reboot.finding_keys) == 2
     assert reboot.impact is Impact.HIGH and reboot.risk is Risk.CRITICAL and "reboot" in " ".join(reboot.steps)
     assert [c for c in cands if c.packages == ("containerd.io",)][0].impact is Impact.MEDIUM
     assert by_target[("ollama", FixKind.PULL_RECREATE)].impact is Impact.MEDIUM

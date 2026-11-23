@@ -16,6 +16,11 @@ from .upstream import ImageUpdate
 
 APT_PACKAGE_TYPES = frozenset({"ubuntu", "debian"})
 KERNEL = re.compile(r"^linux(-(image|modules|headers|generic|signed|tools|cloud-tools|hwe|lowlatency)[a-z0-9.+-]*)?$")
+# A package of one kernel version, e.g. linux-headers-7.0.0-43-generic: it never gets a newer version. Group 1 is the
+# version, group 2 the flavour.
+VERSIONED_KERNEL = re.compile(r"^linux-[a-z0-9-]+?-(\d+\.\d+\.\d+-\d+)(?:-([a-z]+))?$")
+# The kind of each kernel meta package: linux-<flavour> and linux-<kind>-<flavour> install the newest kernel.
+KERNEL_META_KINDS = ("", "image-", "headers-", "tools-")
 REBOOT = re.compile(r"^(libc6|libc-bin|systemd|dbus|dbus-daemon|dbus-system-bus-common)$")
 DOCKER_ENGINE = re.compile(r"^(docker-ce|docker\.io|docker-engine|containerd|containerd\.io|runc)$")
 PACKAGE_NAME = re.compile(r"^[a-z0-9][a-z0-9+.-]{0,99}$")
@@ -67,7 +72,7 @@ def _host_candidates(target: Target, fixable: list[Finding], settings: Settings)
     for finding in fixable:
         if finding.package_type not in APT_PACKAGE_TYPES or not PACKAGE_NAME.match(finding.package):
             manual.append(finding)
-        elif KERNEL.match(finding.package) or REBOOT.match(finding.package):
+        elif KERNEL.match(finding.package) or VERSIONED_KERNEL.match(finding.package) or REBOOT.match(finding.package):
             groups.setdefault("reboot", []).append(finding)
         elif DOCKER_ENGINE.match(finding.package):
             groups.setdefault("docker", []).append(finding)
@@ -84,7 +89,7 @@ def _host_candidates(target: Target, fixable: list[Finding], settings: Settings)
     result: list[Candidate] = []
     for group, members in groups.items():
         impact, reason, summary = rules[group]
-        packages = tuple(sorted({f.package for f in members}))
+        packages = upgrade_packages([f.package for f in members])
         result.append(Candidate(
             key=f"apt_upgrade:{target.id}:{group}:{_hash(f'{f.package}={f.fixed}' for f in members)}",
             kind=FixKind.APT_UPGRADE,
@@ -112,6 +117,30 @@ def _host_candidates(target: Target, fixable: list[Finding], settings: Settings)
             steps=host_library_steps(manual, settings.deployment),
         ))
     return result
+
+
+def kernel_meta(flavour: str) -> tuple[str, ...]:
+    return tuple(f"linux-{kind}{flavour}" for kind in KERNEL_META_KINDS)
+
+
+def upgrade_packages(names: list[str]) -> tuple[str, ...]:
+    """The packages to upgrade. A package of one kernel version becomes the kernel meta packages of its flavour."""
+    packages: set[str] = set()
+    for name in names:
+        match = VERSIONED_KERNEL.match(name)
+        if match is None:
+            packages.add(name)
+        else:
+            packages.update(kernel_meta(match.group(2) or "generic"))
+    return tuple(sorted(packages))
+
+
+def covers(package: str, chosen: set[str]) -> bool:
+    """True if an apt fix of the chosen packages fixes a finding of the package."""
+    if package in chosen:
+        return True
+    match = VERSIONED_KERNEL.match(package)
+    return match is not None and kernel_meta(match.group(2) or "generic")[0] in chosen
 
 
 def _repository(image_ref: str) -> str:

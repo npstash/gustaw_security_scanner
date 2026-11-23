@@ -26,6 +26,24 @@ APT_OPTIONS = ["-o", "DPkg::Lock::Timeout=900", "-o", "Dpkg::Options::=--force-c
                "-o", "Dpkg::Options::=--force-confold"]
 
 
+# A kernel fix also removes the packages of the old kernels: each kernel version that is not running and is not the
+# newest. The script has no value from the action.
+KERNEL_IMAGE_META = re.compile(r"^linux-image-[a-z]+$")
+REMOVE_OLD_KERNELS = (
+    "set -eu; "
+    "installed=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\\n' 'linux-*' | awk '$1 == \"ii\" {print $2}'); "
+    "run=$(uname -r | sed -nE 's/^([0-9]+[.][0-9]+[.][0-9]+-[0-9]+).*/\\1/p'); "
+    "new=$(echo \"$installed\" | sed -nE 's/^linux-image-([0-9]+[.][0-9]+[.][0-9]+-[0-9]+)-.*/\\1/p' | "
+    "sort -V | tail -n 1); "
+    "if [ -z \"$run\" ] || [ -z \"$new\" ]; then echo 'The kernel versions are not known.' >&2; exit 1; fi; "
+    "old=$(echo \"$installed\" | "
+    "grep -E -e '-[0-9]+[.][0-9]+[.][0-9]+-[0-9]+(-[a-z]+)?$' | "
+    "grep -v -F -e \"-$run\" -e \"-$new\" || true); "
+    "if [ -z \"$old\" ]; then echo 'No old kernel package.'; "
+    "else echo \"Remove:\" $old; apt-get purge -y -q -o DPkg::Lock::Timeout=900 $old; fi"
+)
+
+
 class FixError(RuntimeError):
     pass
 
@@ -77,12 +95,15 @@ class Executor:
             for package in action.packages:
                 if not PACKAGE_NAME.match(package):
                     raise FixError(f"not a valid package name: {package!r}")
-            return [
+            apt = [
                 Step(tuple(self.host(action, [*APT_ENV, "apt-get", "update", "-q"])), 1800),
                 Step(tuple(self.host(action, [*APT_ENV, "apt-get", "install", "-y", "-q", "--only-upgrade",
                                               *APT_OPTIONS, *action.packages])), 3600),
-                Step(tuple(self.host(action, ["test", "-f", "/run/reboot-required"])), 120, check=False),
             ]
+            if any(KERNEL_IMAGE_META.match(package) for package in action.packages):
+                apt.append(Step(tuple(self.host(action, [*APT_ENV, "sh", "-c", REMOVE_OLD_KERNELS])), 1800))
+            apt.append(Step(tuple(self.host(action, ["test", "-f", "/run/reboot-required"])), 120, check=False))
+            return apt
         if action.kind is FixKind.PULL_RECREATE:
             by_id = {t.id: t for t in targets}
             result: list[Step] = []

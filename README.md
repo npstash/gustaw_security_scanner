@@ -112,7 +112,7 @@ checked values: package names, or the Compose labels of the current containers o
 
 | Kind | Commands |
 | --- | --- |
-| `apt_upgrade` | `apt-get update`, then `apt-get install --only-upgrade` of the packages, on the host. `NEEDRESTART_MODE=l`: no service restarts. It reports if a reboot is necessary |
+| `apt_upgrade` | `apt-get update`, then `apt-get install --only-upgrade` of the packages, on the host. `NEEDRESTART_MODE=l`: no service restarts. A kernel fix then removes the old kernels. It reports if a reboot is necessary |
 | `pull_recreate` | `docker compose pull` and `docker compose up -d --no-deps` of the services of the image, on the host. Only if the registry rebuilt the same tag, and the new image fixes findings |
 | `rebuild` | `deploy.sh --pull` of the deployment project, on the host, as the user of the service: a local image with a new base image. Not for the image of this service |
 | `aio_update` | `/daily-backup.sh` of the Nextcloud AIO mastercontainer with `AUTOMATIC_UPDATES=1` |
@@ -122,6 +122,11 @@ checked values: package names, or the Compose labels of the current containers o
 - The host commands run in a short-lived privileged container of this image, with `nsenter` into the namespaces
   of the host.
 - A dry fix runs no command (see "Dry run").
+- A package of one kernel version, e.g. `linux-headers-7.0.0-43-generic`, never gets a newer version. A kernel fix
+  upgrades the kernel meta packages of its flavour instead: `linux-generic`, `linux-image-generic`,
+  `linux-headers-generic` and `linux-tools-generic`.
+- After the upgrade, a kernel fix purges the packages of each kernel version that is not running and is not the
+  newest installed one. It purges no other package. The reboot stays manual.
 - A `pull_recreate` or `aio_update` fix that is done is not proposed again for the same image.
 - A fix that waits for an approval or for a person is not proposed again. Its post stays.
 

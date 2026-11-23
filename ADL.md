@@ -80,3 +80,5 @@
 - 20261123-31 Opus-5.5 d6af532f2916 The state database has no migration from the schema without dry fixes: the service does not start with an old database
 - 20261123-32 Nestor a69cb3eae612 The root post of a fix has up to two status lines: the approval, if the fix was approved, and the last other state change
 - 20261123-33 Nestor a69cb3eae612 The configuration has no setting for a dry run; only scan --dry-run makes a dry run
+- 20261123-34 Nestor 59d6c7059643 A kernel fix upgrades the kernel meta packages of the flavour, not the packages of one kernel version
+- 20261123-35 Nestor 59d6c7059643 A kernel fix purges the packages of each kernel version that is not running and is not the newest installed one; it purges no other package

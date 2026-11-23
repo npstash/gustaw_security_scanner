@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from .candidates import build
+from .candidates import build, covers
 from .config import Folders, Settings
 from .executor import Executor, FixError
 from .fixposts import FixPosts
@@ -270,7 +270,7 @@ def _covered(keys: tuple[str, ...], packages: tuple[str, ...], kind: FixKind) ->
     if kind is not FixKind.APT_UPGRADE:
         return keys
     chosen = set(packages)
-    return tuple(key for key in keys if key.split("|")[1] in chosen)
+    return tuple(key for key in keys if covers(key.split("|")[1], chosen))
 
 
 def agent_changes(plan: Plan) -> list[str]:
