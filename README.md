@@ -24,16 +24,30 @@ One run does these steps:
    See "Risk and impact".
 6. **Plan.** An agent of the Agent Broker gets the candidates and returns declarative data: the packages of an apt fix,
    a higher risk or impact, the texts and a remark. It returns no command. See "Plan".
-7. **Summary.** Mattermost gets the number of fixes: for each way to apply them (automatic, approval, approval with
-   a reboot, manual) and each risk. Then the counts: images that wait for an upstream fix, new fixes, fixes that
-   still wait for an approval, fixes done since the last scan. One line tells what the agent changed.
-8. **Automatic fixes.** Mattermost gets the list of the low-impact fixes, with risk, impact, target and effect. The
-   service runs them.
-9. **Manual fixes.** Mattermost gets the manual fixes with exact steps: the file and the line to change, the commit,
-   the deploy command and the check. A person or a coding agent can follow them.
-10. **Approvals.** Mattermost gets one message with an **Approve** button for each medium-impact or high-impact
+7. **Clean-up.** The service deletes the summary, the lists and the **Approve all** message of the earlier scans.
+   It deletes each earlier approval request that this scan asks again. Each other earlier request becomes
+   "Superseded at <time>". A request of a target that this scan could not scan stays.
+8. **Summary.** Mattermost gets one line for each way to apply the fixes (automatic, approval, approval with a
+   reboot, manual), with the number of fixes by risk. Then the counts: images that wait for an upstream fix, new
+   fixes, fixes done since the last scan. One line tells what the agent changed.
+9. **Automatic fixes.** Mattermost gets a numbered list of the low-impact fixes, with risk, impact, target and
+   information. The service runs them.
+10. **Manual fixes.** Mattermost gets the manual fixes by severity, with exact steps: the file and the line to change,
+    the commit, the deploy command and the check. A person or a coding agent can follow them.
+11. **Approvals.** Mattermost gets one message with an **Approve** button for each medium-impact or high-impact
     fix, and one message with **Approve all**. An approval has no timeout. The service runs a fix when it is
     approved.
+
+Each fix has one message, and the service changes it for each state:
+
+| State | Message |
+| --- | --- |
+| Approved | `Queued at <time> by @<user>.` The request of the fix changes. **Approve all** also deletes its message |
+| Started | `Started at <time>.` An automatic fix gets a new message |
+| Ended | `Done at <time>.` or `Failed at <time>.`, with the approver and the output of the commands |
+
+Risk and impact have a colour mark, because Mattermost cannot colour words. Risk: 🔴 critical, 🟠 high, 🟢 low.
+Impact: 🔴 high, 🟠 medium, 🟢 low. A time is the local time of the host, with the zone.
 
 The service runs a scan each day at `schedule`; `schedule: off` turns the daily scan off. `python -m security_scanner scan`
 runs one scan now.
@@ -141,7 +155,8 @@ the reply, and deletes the session. The message holds the instructions and the c
   site: the package versions and the exposure of the host.
 - The approval listener has no port on the host. It is in the Docker network of Mattermost. It accepts a click only
   with the token of the action and from a user of `approvers`. Mattermost does not show the token to the users.
-- The service reads the hook URL from the vault. It never writes the URL into a log or a message.
+- The service posts as the bot of `mattermost.token_secret`, through the REST API. It reads the access token from the
+  vault. It never writes the token into a log or a message. Without the token, the service does not start.
 
 ## Configuration
 

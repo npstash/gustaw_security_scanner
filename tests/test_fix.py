@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 import yaml
-from fakes import FakeRunner, container, docker_inventory, settings
+from fakes import FakePoster, FakeRunner, container, docker_inventory, settings
 
 from security_scanner.approvals import Approvals
 from security_scanner.config import ConfigError, parse
 from security_scanner.executor import Executor, FixError
-from security_scanner.mattermost import PostError, hook_url
 from security_scanner.models import ActionStatus, FixAction, FixKind, Impact, Risk
 from security_scanner.service import next_run
 from security_scanner.store import Store
@@ -25,7 +25,7 @@ def action(kind: FixKind = FixKind.APT_UPGRADE, packages: tuple[str, ...] = ("op
            action_id: str = "a1", token: str = "tok") -> FixAction:
     return FixAction(id=action_id, run_id="r1", key=f"k-{action_id}", kind=kind, target_ids=targets,
                      packages=packages, risk=Risk.HIGH, impact=Impact.MEDIUM, summary="s", effect="e",
-                     manual_steps=(), finding_keys=(), status=status, token=token)
+                     manual_steps=(), finding_keys=(), status=status, token=token, post_id=f"post-{action_id}")
 
 
 def test_apt_fix_runs_only_apt_in_the_host_namespaces() -> None:
@@ -78,32 +78,39 @@ def test_manual_fix_has_no_command() -> None:
         Executor(FakeRunner(), settings().docker, apply=True).steps(action(FixKind.MANUAL, ()), [])
 
 
+POSTER = FakePoster()
+ORDER = threading.Lock()
+
+
 def approvals(tmp_path: Path) -> tuple[Store, Approvals, list[int]]:
     store = Store(tmp_path / "state.db")
     woken: list[int] = []
-    return store, Approvals(store, ("nestor",), lambda: woken.append(1)), woken
+    POSTER.channel = {"post-a1": {"text": "request 1"}, "post-a2": {"text": "request 2"}, "all": {"text": "all"}}
+    return store, Approvals(store, ("nestor",), lambda: woken.append(1), POSTER, ORDER, lambda work: work()), woken
 
 
-def request(user: str, context: dict[str, object]) -> bytes:
-    return json.dumps({"user_name": user, "context": context}).encode()
+def request(user: str, context: dict[str, object], post_id: str = "post-a1") -> bytes:
+    return json.dumps({"user_name": user, "post_id": post_id, "context": context}).encode()
 
 
 def test_approve_with_the_right_token(tmp_path: Path) -> None:
     store, handler, woken = approvals(tmp_path)
     store.add_action(action())
     status, reply = handler.handle(request("nestor", {"op": "approve", "action_id": "a1", "token": "tok"}))
-    assert status == 200 and "update" in reply and woken
+    assert status == 200 and woken and not ORDER.locked()
+    assert POSTER.text_of("post-a1").startswith('{"text": "Queued at ') and "by @nestor.\\n- s" in POSTER.text_of("post-a1")
     approved = store.get("a1")
     assert approved is not None and approved.status is ActionStatus.APPROVED and approved.approved_by == "nestor"
+    assert approved.approved_at
     status, reply = handler.handle(request("nestor", {"op": "approve", "action_id": "a1", "token": "tok"}))
-    assert "Not changed" in json.dumps(reply)
+    assert "Not changed" in json.dumps(reply) and not ORDER.locked()
 
 
 def test_approve_refuses_a_wrong_token_and_other_users(tmp_path: Path) -> None:
     store, handler, woken = approvals(tmp_path)
     store.add_action(action())
     status, _ = handler.handle(request("nestor", {"op": "approve", "action_id": "a1", "token": "bad"}))
-    assert status == 403
+    assert status == 403 and not ORDER.locked()
     status, _ = handler.handle(request("mallory", {"op": "approve", "action_id": "a1", "token": "tok"}))
     stored = store.get("a1")
     assert stored is not None and stored.status is ActionStatus.AWAITING and not woken
@@ -113,20 +120,16 @@ def test_approve_all(tmp_path: Path) -> None:
     store, handler, _ = approvals(tmp_path)
     store.add_action(action(action_id="a1", token="t1"))
     store.add_action(action(action_id="a2", token="t2"))
-    status, _ = handler.handle(request("nestor", {"op": "approve_all", "items": [["a1", "t1"], ["a2", "t2"]]}))
+    status, _ = handler.handle(request("nestor", {"op": "approve_all", "items": [["a1", "t1"], ["a2", "t2"]]}, "all"))
     assert status == 200
     assert [a.id for a in store.by_status(ActionStatus.APPROVED)] == ["a1", "a2"]
+    assert "all" not in POSTER.channel                     # the Approve all message is gone
+    assert all("Queued at" in POSTER.text_of(p) for p in ("post-a1", "post-a2"))
 
 
 def test_next_run_is_today_or_tomorrow() -> None:
     assert next_run(datetime(2026, 11, 22, 21, 0), 22, 0) == datetime(2026, 11, 22, 22, 0)
     assert next_run(datetime(2026, 11, 22, 22, 0), 22, 0) == datetime(2026, 11, 23, 22, 0)
-
-
-def test_hook_url_takes_the_host_of_the_base_url() -> None:
-    assert hook_url("http://127.0.0.1:8065/hooks/abc", "http://mattermost:8065") == "http://mattermost:8065/hooks/abc"
-    with pytest.raises(PostError):
-        hook_url("http://127.0.0.1:8065/api/v4/x", "http://mattermost:8065")
 
 
 def test_example_configuration_needs_a_digest() -> None:

@@ -49,3 +49,10 @@
 - 20261122-47 Nestor 00706f9800ce planner.models lists the models that the scanner can use, and planner.model is the default; the default is sonnet
 - 20261123-01 Nestor 93df35fbb245 A planner model is agent:model; the tools and the effort of a session come from its agent in planner.agents
 - 20261123-02 Nestor 93df35fbb245 The planner models are claude:sonnet (the default), claude:opus and opencode:cloudflare/@cf/openai/gpt-oss-120b
+- 20261123-03 Nestor 893c750c7687 The service posts as the bot security-scan through the REST API of Mattermost, with the access token of the bot from vault-security_scanner; there is no webhook, and without the token the service does not start
+- 20261123-04 Nestor 893c750c7687 A new scan deletes the summary, the lists and the Approve all message of the earlier scans; an earlier request that the scan asks again is deleted, and each other earlier request becomes "Superseded at <time>"
+- 20261123-05 Nestor 893c750c7687 Each fix has one message: the request becomes "Queued at <time> by @<user>", then "Started at <time>", then the result; an automatic fix starts with a new message; Approve all deletes its own message
+- 20261123-06 Nestor 893c750c7687 The messages have no tables; risk and impact values have a colour mark (an emoji); manual fixes are sorted by severity
+- 20261123-07 Nestor 893c750c7687 A time in a message is the local time of the host, with the zone
+- 20261123-08 Opus-5.5 893c750c7687 A request of a target that the new scan could not scan stays; a queued or running fix is not superseded
+- 20261123-09 Nestor 893c750c7687 The daily scan runs at 22:00

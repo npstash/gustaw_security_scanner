@@ -14,7 +14,8 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .jsonutil import as_dict, as_list, as_str
-from .models import ActionStatus
+from .mattermost import PostError, Poster, queued_message, stamp
+from .models import ActionStatus, FixAction
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -24,16 +25,22 @@ MAX_BODY = 64 * 1024
 
 
 class Approvals:
-    def __init__(self, store: Store, approvers: tuple[str, ...], wake: Callable[[], None]) -> None:
+    def __init__(self, store: Store, approvers: tuple[str, ...], wake: Callable[[], None], poster: Poster,
+                 order: threading.Lock, later: Callable[[Callable[[], None]], None] | None = None) -> None:
+        """``order`` is the lock of the fix posts of the pipeline: a fix starts only after its post says Queued."""
         self._store = store
         self._approvers = approvers
         self._wake = wake
+        self._poster = poster
+        self._order = order
+        self._later = later or _thread  # posts change after the reply to Mattermost
 
     def handle(self, body: bytes) -> tuple[int, dict[str, object]]:
         """The HTTP status and the JSON reply to Mattermost."""
         try:
             request = as_dict(json.loads(body), "request")
             user = as_str(request.get("user_name", ""), "user_name")
+            clicked = as_str(request.get("post_id", ""), "post_id")
             context = as_dict(request.get("context"), "context")
             op = as_str(context.get("op"), "op")
             if op == "approve":
@@ -47,26 +54,60 @@ class Approvals:
         if user not in self._approvers:
             log.warning("approval refused: %r is not an approver", user)
             return 200, {"ephemeral_text": f"{user} cannot approve fixes."}
-        approved: list[str] = []
+        self._order.acquire()  # _queued releases it
+        try:
+            return self._approve(items, user, op, clicked)
+        except BaseException:
+            self._order.release()
+            raise
+
+    def _approve(self, items: list[tuple[str, str]], user: str, op: str, clicked: str) -> tuple[int, dict[str, object]]:
+        approved: list[FixAction] = []
         skipped: list[str] = []
         for action_id, token in items:
             action = self._store.get(action_id)
             if action is None or not action.token or not hmac.compare_digest(action.token, token):
                 log.warning("approval refused: a token does not match (action %s)", action_id[:40])
+                self._order.release()
                 return 403, {"ephemeral_text": "The approval is not valid."}
             if self._store.transition(action_id, (ActionStatus.AWAITING,), ActionStatus.APPROVED, approved_by=user):
-                approved.append(action.summary)
+                approved.append(action)
             else:
                 skipped.append(f"{action.summary} ({action.status.value})")
+        when = stamp()
         if approved:
             log.info("%s approved %d fixes", user, len(approved))
+        text = f"{len(approved)} fix(es) queued." + (" Not changed: " + "; ".join(skipped) if skipped else "")
+        # The worker starts only after the requests say Queued: a later Started must not be overwritten.
+        self._later(lambda: self._queued(approved, user, when, clicked if op == "approve_all" else ""))
+        return 200, {"ephemeral_text": text}
+
+    def _queued(self, approved: list[FixAction], user: str, when: str, approve_all: str) -> None:
+        """Each approved request says Queued. After Approve all, its message (approve_all) goes away."""
+        try:
+            self._post_queued(approved, user, when, approve_all)
+        finally:
+            self._order.release()
+        if approved:
             self._wake()
-        lines = [f"Approved by @{user}: {len(approved)} fix(es) queued."]
-        lines += [f"- {s}" for s in approved]
-        if skipped:
-            lines.append("Not changed: " + "; ".join(skipped))
-        return 200, {"update": {"message": "\n".join(lines), "props": {"attachments": []}},
-                     "ephemeral_text": f"{len(approved)} fix(es) queued."}
+
+    def _post_queued(self, approved: list[FixAction], user: str, when: str, approve_all: str) -> None:
+        for action in approved:
+            if action.post_id:
+                try:
+                    self._poster.update(action.post_id, queued_message(action, user, when))
+                except PostError as exc:
+                    log.error("post: %s", exc)
+        if approve_all:
+            try:
+                self._poster.delete(approve_all)
+                self._store.forget_run_post(approve_all)
+            except PostError as exc:
+                log.error("post: %s", exc)
+
+
+def _thread(work: Callable[[], None]) -> None:
+    threading.Thread(target=work, name="approvals", daemon=True).start()
 
 
 def _pair(item: object) -> tuple[str, str]:

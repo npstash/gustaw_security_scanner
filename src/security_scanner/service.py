@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from .approvals import Approvals, serve
 from .config import Settings
+from .mattermost import Poster
 from .pipeline import Pipeline
 from .store import Store
 
@@ -21,8 +22,9 @@ def next_run(now: datetime, hour: int, minute: int) -> datetime:
 
 
 class Service:
-    def __init__(self, settings: Settings, store: Store, pipeline: Pipeline) -> None:
+    def __init__(self, settings: Settings, store: Store, pipeline: Pipeline, poster: Poster) -> None:
         self._settings = settings
+        self._poster = poster
         self._store = store
         self._pipeline = pipeline
         self._wake = threading.Event()
@@ -64,7 +66,7 @@ class Service:
 
     def run(self) -> None:
         self._pipeline.recover()
-        approvals = Approvals(self._store, self._settings.approvers, self._wake.set)
+        approvals = Approvals(self._store, self._settings.approvers, self._wake.set, self._poster, self._pipeline.posts)
         server = serve(approvals, self._settings.listen_host, self._settings.listen_port)
         threading.Thread(target=self._worker, name="worker", daemon=True).start()
         try:

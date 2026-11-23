@@ -39,11 +39,33 @@ class FakeRunner(CommandRunner):
 
 
 class FakePoster(Poster):
+    """Keeps the posts of the channel: post ID -> message. ``messages`` has each posted message in order."""
+
     def __init__(self) -> None:
         self.messages: list[dict[str, object]] = []
+        self.channel: dict[str, dict[str, object]] = {}
+        self.log: list[tuple[str, str]] = []  # (post, update or delete; the post ID)
+        self._next = 0
 
-    def post(self, payload: dict[str, object]) -> None:
+    def post(self, payload: dict[str, object]) -> str:
+        self._next += 1
+        post_id = f"p{self._next}"
         self.messages.append(payload)
+        self.channel[post_id] = payload
+        self.log.append(("post", post_id))
+        return post_id
+
+    def update(self, post_id: str, payload: dict[str, object]) -> None:
+        assert post_id in self.channel, post_id
+        self.channel[post_id] = payload
+        self.log.append(("update", post_id))
+
+    def delete(self, post_id: str) -> None:
+        self.channel.pop(post_id, None)
+        self.log.append(("delete", post_id))
+
+    def text_of(self, post_id: str) -> str:
+        return json.dumps(self.channel[post_id])
 
     def texts(self) -> str:
         return "\n".join(json.dumps(m) for m in self.messages)
@@ -57,7 +79,7 @@ def settings(apply: bool = False) -> Settings:
         "schedule": "22:00",
         "apply_fixes": apply,
         "approvers": ["nestor"],
-        "mattermost": {"base_url": "http://mattermost:8065",
+        "mattermost": {"base_url": "http://mattermost:8065", "channel": "home-ops:security-alerts",
                        "callback_url": "http://security_scanner:8080/mattermost/action"},
         "trivy": {"image": DIGEST, "hidden_paths": ["/home", "/var/lib/docker"]},
         "deployment": {"workspace_folder": "projects/deployment_h", "host_clone": "/home/u/repos/deployment_h",
@@ -71,7 +93,7 @@ def settings(apply: bool = False) -> Settings:
                     "models": ["claude:opus", "claude:sonnet", "opencode:cloudflare/@cf/openai/gpt-oss-120b"],
                     "agents": {"claude": {"tools": ["WebSearch", "WebFetch"], "effort": "medium"},
                                "opencode": {"tools": ["webfetch", "websearch"]}}},
-        "credentials": {"secrets": {"mattermost_hook": {"env": "HOOK"}}},
+        "credentials": {"secrets": {"mattermost_token": {"env": "TOKEN"}}},
     })
 
 

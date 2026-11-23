@@ -17,12 +17,14 @@ listen:
   port: 8080
 
 mattermost:
-  # Replaces the scheme and the host of the hook URL from the vault.
+  # The REST API of Mattermost, as the service reaches it. The service posts as the bot of token_secret.
   base_url: http://mattermost:8065
+  # team:channel. The bot must be a member of the channel.
+  channel: my-team:security-alerts
   # The URL of the listener, as the Mattermost server reaches it.
   # Mattermost must allow it: ServiceSettings.AllowedUntrustedInternalConnections.
   callback_url: http://security_scanner:8080/mattermost/action
-  hook_secret: mattermost_hook
+  token_secret: mattermost_token
 
 trivy:
   # Pin the image with its digest. Check the signature with cosign before a change (README.md).
@@ -73,6 +75,6 @@ log_level: INFO
 credentials:
   vault: <vault>
   secrets:
-    mattermost_hook: {entry: "<vault system>", key: hook_url, env: SECURITY_SCANNER_HOOK_URL}
+    mattermost_token: {entry: "<vault system>", key: token, env: SECURITY_SCANNER_MATTERMOST_TOKEN}
     broker_username: {entry: "<vault system>", key: username, env: SECURITY_SCANNER_BROKER_USERNAME}
     broker_password: {entry: "<vault system>", key: password, env: SECURITY_SCANNER_BROKER_PASSWORD}

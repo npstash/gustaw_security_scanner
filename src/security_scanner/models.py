@@ -170,6 +170,7 @@ class ActionStatus(Enum):
     RUNNING = "running"
     DONE = "done"
     FAILED = "failed"
+    SUPERSEDED = "superseded"  # a later scan proposed it again, or did not propose it any more
 
 
 @dataclass
@@ -190,8 +191,10 @@ class FixAction:
     finding_keys: tuple[str, ...]
     status: ActionStatus = ActionStatus.PLANNED
     remark: str = ""  # a remark of the planner, e.g. that the fix has little value
+    post_id: str = ""  # the Mattermost post of the fix: its approval request, then its state and its result
     token: str = ""
     approved_by: str = ""
+    approved_at: str = ""  # ISO 8601, UTC
     result: str = ""
 
 

@@ -56,6 +56,36 @@ class Store:
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(actions)").fetchall()}
         if "remark" not in columns:
             self._db.execute("ALTER TABLE actions ADD COLUMN remark TEXT NOT NULL DEFAULT ''")
+        if "post_id" not in columns:
+            self._db.execute("ALTER TABLE actions ADD COLUMN post_id TEXT NOT NULL DEFAULT ''")
+        if "approved_at" not in columns:
+            self._db.execute("ALTER TABLE actions ADD COLUMN approved_at TEXT NOT NULL DEFAULT ''")
+        self._db.execute("CREATE TABLE IF NOT EXISTS run_posts (run_id TEXT NOT NULL, post_id TEXT NOT NULL)")
+
+    def set_post(self, action_id: str, post_id: str) -> None:
+        with self._lock:
+            self._db.execute("UPDATE actions SET post_id = ? WHERE id = ?", (post_id, action_id))
+
+    def add_run_post(self, run_id: str, post_id: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT INTO run_posts(run_id, post_id) VALUES (?, ?)", (run_id, post_id))
+
+    def run_posts_before(self, run_id: str) -> list[str]:  # each other run is earlier
+        """The posts of the earlier runs: the summaries, the lists and the Approve all messages."""
+        with self._lock:
+            rows = self._db.execute("SELECT post_id FROM run_posts WHERE run_id != ?", (run_id,)).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def seen_before(self, key: str, run_id: str) -> bool:
+        """True if an earlier run had a fix with this key."""
+        with self._lock:
+            row = self._db.execute("SELECT 1 FROM actions WHERE key = ? AND run_id != ? LIMIT 1",
+                                   (key, run_id)).fetchone()
+        return row is not None
+
+    def forget_run_post(self, post_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM run_posts WHERE post_id = ?", (post_id,))
 
     def last_run_start(self, before: str) -> str:
         """The start of the newest run before the run `before`, or an empty string."""
@@ -82,12 +112,13 @@ class Store:
         with self._lock:
             self._db.execute(
                 "INSERT INTO actions(id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect,"
-                " manual_steps, finding_keys, status, token, approved_by, result, updated, remark)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " manual_steps, finding_keys, status, token, approved_by, result, updated, remark, post_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (action.id, action.run_id, action.key, action.kind.value, json.dumps(list(action.target_ids)),
                  json.dumps(list(action.packages)), action.risk.value, action.impact.value, action.summary,
                  action.effect, json.dumps(list(action.manual_steps)), json.dumps(list(action.finding_keys)),
-                 action.status.value, action.token, action.approved_by, action.result, now(), action.remark))
+                 action.status.value, action.token, action.approved_by, action.result, now(), action.remark,
+                 action.post_id))
 
     def get(self, action_id: str) -> FixAction | None:
         with self._lock:
@@ -114,8 +145,8 @@ class Store:
         sets = ["status = ?", "updated = ?"]
         values: list[str] = [new.value, now()]
         if approved_by is not None:
-            sets.append("approved_by = ?")
-            values.append(approved_by)
+            sets += ["approved_by = ?", "approved_at = ?"]
+            values += [approved_by, now()]
         if result is not None:
             sets.append("result = ?")
             values.append(result[:4000])
@@ -126,12 +157,12 @@ class Store:
 
 
 _COLUMNS = ("id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect, manual_steps, finding_keys,"
-            " status, token, approved_by, result, remark")
+            " status, token, approved_by, result, remark, post_id, approved_at")
 
 
 def _action(row: tuple[str, ...]) -> FixAction:
     (action_id, run_id, key, kind, target_ids, packages, risk, impact, summary, effect, steps, findings, status,
-     token, approved_by, result, remark) = row
+     token, approved_by, result, remark, post_id, approved_at) = row
     return FixAction(
         id=action_id, run_id=run_id, key=key, kind=FixKind(kind),
         target_ids=tuple(str_list(json.loads(target_ids), "target_ids")),
@@ -140,4 +171,5 @@ def _action(row: tuple[str, ...]) -> FixAction:
         manual_steps=tuple(str_list(json.loads(steps), "manual_steps")),
         finding_keys=tuple(str_list(json.loads(findings), "finding_keys")),
         status=ActionStatus(status), token=token, approved_by=approved_by, result=result, remark=remark,
+        post_id=post_id, approved_at=approved_at,
     )

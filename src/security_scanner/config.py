@@ -86,9 +86,10 @@ class PlannerSettings:
 
 @dataclass(frozen=True)
 class MattermostSettings:
-    base_url: str  # replaces the scheme and the host of the hook URL from the vault
+    base_url: str  # the REST API of Mattermost, as the service reaches it
     callback_url: str  # the URL of the action listener, as Mattermost reaches it
-    hook_secret: str  # the name of the secret in credentials.secrets
+    channel: str  # team:channel, e.g. home-ops:security-alerts
+    token_secret: str  # the name of the secret in credentials.secrets: the access token of the bot
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,13 @@ class Settings:
 
 _TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _PATH = re.compile(r"^/[A-Za-z0-9._/-]*$")
+_CHANNEL = re.compile(r"^[a-z0-9_-]+:[a-z0-9_-]+$")
+
+
+def _channel(value: str) -> str:
+    if not _CHANNEL.match(value):
+        raise ConfigError("mattermost.channel: expected team:channel, e.g. home-ops:security-alerts")
+    return value
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 
 
@@ -191,7 +199,8 @@ def parse(raw: object) -> Settings:
             mattermost=MattermostSettings(
                 base_url=as_str(mm.get("base_url"), "mattermost.base_url").rstrip("/"),
                 callback_url=as_str(mm.get("callback_url"), "mattermost.callback_url"),
-                hook_secret=as_str(mm.get("hook_secret", "mattermost_hook"), "mattermost.hook_secret"),
+                channel=_channel(as_str(mm.get("channel"), "mattermost.channel")),
+                token_secret=as_str(mm.get("token_secret", "mattermost_token"), "mattermost.token_secret"),
             ),
             trivy=TrivySettings(
                 image=as_str(trivy.get("image"), "trivy.image"),

@@ -21,7 +21,7 @@ from . import dependencies, secrets_proxy
 from .config import ConfigError, Folders, Settings, environment, load
 from .executor import Executor
 from .lock import HostLock
-from .mattermost import PostError, WebhookPoster, hook_url
+from .mattermost import ApiPoster, PostError
 from .pipeline import Pipeline
 from .broker import BrokerAsker
 from .planner import Planner
@@ -43,17 +43,18 @@ def _logging(level: str, folders: Folders | None) -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
-def _build(settings: Settings, folders: Folders) -> tuple[Store, Pipeline]:
+def _build(settings: Settings, folders: Folders) -> tuple[Store, Pipeline, ApiPoster]:
     secrets = secrets_proxy.open_secrets(settings.credentials, lambda name: dependencies.find(name, PROJECT))
-    url = hook_url(secrets.get_secret(settings.mattermost.hook_secret), settings.mattermost.base_url)
+    mm = settings.mattermost
+    poster = ApiPoster(mm.base_url, secrets.get_secret(mm.token_secret), mm.channel)
     runner = SubprocessRunner()
     store = Store(folders.data / "state.db")
-    pipeline = Pipeline(runner, settings, folders, store, WebhookPoster(url),
+    pipeline = Pipeline(runner, settings, folders, store, poster,
                         Planner(BrokerAsker(settings.planner, secrets.get_secret("broker_username"),
                                             secrets.get_secret("broker_password")), settings.planner.batch),
                         Executor(runner, settings.docker, settings.apply_fixes, settings.deployment),
                         HostLock(folders.data / "host.lock"), HttpRegistry())
-    return store, pipeline
+    return store, pipeline, poster
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -70,17 +71,23 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConfigError("--model works only with scan")
             settings = replace(settings, planner=settings.planner.choose(args.model))
         _logging(settings.log_level, folders)
-        store, pipeline = _build(settings, folders)
+        store, pipeline, poster = _build(settings, folders)
     except (ConfigError, secrets_proxy.SecretError, dependencies.DependencyError, PostError, OSError) as exc:
         log.error("start failed: %s", exc)
         return 1
     if args.command == "check":
-        log.info("configuration and secret are valid; apply_fixes=%s", settings.apply_fixes)
+        try:
+            bot = poster.check()
+        except PostError as exc:
+            log.error("check failed: %s", exc)
+            return 1
+        log.info("configuration and secrets are valid; Mattermost user %s, channel %s; apply_fixes=%s",
+                 bot, settings.mattermost.channel, settings.apply_fixes)
         return 0
     if args.command == "scan":
         pipeline.run()
         return 0
-    service = Service(settings, store, pipeline)
+    service = Service(settings, store, pipeline, poster)
 
     def stop(signum: int, frame: FrameType | None) -> None:
         log.info("stop (signal %d)", signum)
