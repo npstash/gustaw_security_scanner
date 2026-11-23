@@ -90,6 +90,7 @@ class MattermostSettings:
     callback_url: str  # the URL of the action listener, as Mattermost reaches it
     channel: str  # team:channel, e.g. home-ops:security-alerts
     token_secret: str  # the name of the secret in credentials.secrets: the access token of the bot
+    mention_on_critical: str = "all"  # mentioned when a scan finds a new critical fix that is not automatic
 
 
 @dataclass(frozen=True)
@@ -144,6 +145,14 @@ class Settings:
 _TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _PATH = re.compile(r"^/[A-Za-z0-9._/-]*$")
 _CHANNEL = re.compile(r"^[a-z0-9_-]+:[a-z0-9_-]+$")
+
+
+def _mention(value: str) -> str:
+    """A user name or a group, without @, e.g. all or nestor. Empty: no mention."""
+    name = value.removeprefix("@")
+    if name and not re.match(r"^[a-z0-9._-]+$", name):
+        raise ConfigError("mattermost.mention_on_critical: expected a user name or a group, e.g. all")
+    return name
 
 
 def _channel(value: str) -> str:
@@ -201,6 +210,8 @@ def parse(raw: object) -> Settings:
                 callback_url=as_str(mm.get("callback_url"), "mattermost.callback_url"),
                 channel=_channel(as_str(mm.get("channel"), "mattermost.channel")),
                 token_secret=as_str(mm.get("token_secret", "mattermost_token"), "mattermost.token_secret"),
+                mention_on_critical=_mention(as_str(mm.get("mention_on_critical", "all"),
+                                                    "mattermost.mention_on_critical")),
             ),
             trivy=TrivySettings(
                 image=as_str(trivy.get("image"), "trivy.image"),

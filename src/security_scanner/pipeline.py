@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 import shutil
 import threading
 import uuid
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -16,9 +16,9 @@ from .executor import Executor
 from .inventory import InventoryError, collect
 from .lock import HostLock
 from .exposure import annotate
-from .mattermost import (PostError, Poster, Summary, approval_message, approve_all_message, auto_message,
-                         manual_message, result_message, stamp, state_message, summary_message)
-from .models import ActionStatus, Finding, FixAction, FixKind, Impact, ScanMethod, Target, TargetKind
+from .mattermost import (PostError, Poster, Summary, by_severity, fix_message, output_reply, reply, stamp,
+                         summary_message, superseded_message)
+from .models import ActionStatus, Finding, FixAction, FixKind, Impact, Risk, ScanMethod, Target, TargetKind
 from .planner import Plan, Planner
 from .registry import Registry
 from .runner import CommandRunner
@@ -46,19 +46,13 @@ class Pipeline:
         self._registry = registry
         self.posts = threading.Lock()  # the Approvals hold it until the post of a fix says Queued
 
-    def _post(self, payload: dict[str, object]) -> str:
-        """Post a message. Its post ID, or "" if Mattermost refused it."""
+    def _post(self, payload: dict[str, object], root_id: str = "") -> str:
+        """Post a message or a reply. Its post ID, or "" if Mattermost refused it."""
         try:
-            return self._poster.post(payload)
+            return self._poster.post(payload, root_id)
         except PostError as exc:
             log.error("post: %s", exc)
             return ""
-
-    def _run_post(self, run_id: str, payload: dict[str, object]) -> None:
-        """A message of the run: the next run deletes it."""
-        post_id = self._post(payload)
-        if post_id:
-            self._store.add_run_post(run_id, post_id)
 
     def _update(self, post_id: str, payload: dict[str, object]) -> bool:
         try:
@@ -68,22 +62,13 @@ class Pipeline:
             log.error("post: %s", exc)
             return False
 
-    def _delete(self, post_id: str) -> bool:
-        try:
-            self._poster.delete(post_id)
-            return True
-        except PostError as exc:
-            log.error("post: %s", exc)
-            return False
-
-    def _fix_post(self, action: FixAction, payload: dict[str, object]) -> str:
-        """Replace the post of the fix, or post a new one if it has none. Its post ID."""
-        if action.post_id and self._update(action.post_id, payload):
-            return action.post_id
-        post_id = self._post(payload)
-        if post_id:
-            self._store.set_post(action.id, post_id)
-        return post_id
+    def state(self, action: FixAction, text: str, output: str | None = None) -> None:
+        """A state change of a fix: a reply in its thread, and the last state on its root post."""
+        if not action.post_id:
+            return
+        self._post(reply(text) if output is None else output_reply(text, output), action.post_id)
+        current = self._store.get(action.id) or action
+        self._update(action.post_id, fix_message(current, self._settings.mattermost.callback_url, text))
 
     def run(self) -> str:
         run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
@@ -96,9 +81,11 @@ class Pipeline:
             targets = annotate(targets, self._runner, self._settings.exposure)
             updates = self._upstream(targets, findings)
         candidates = build(targets, findings, self._settings, updates)
-        summary = Summary(run_id=run_id, dry_run=not self._settings.apply_fixes, scanned=len(scanned), failed=failed)
+        summary = Summary(run_id=run_id, dry_run=not self._settings.apply_fixes, scanned=len(scanned),
+                          failed=[f.split(":", 1)[0] for f in failed])
         summary.waiting_upstream = sum(1 for c in candidates if c.kind is FixKind.WAITING)
         fresh = []
+        still_open: list[FixAction] = []  # open fixes of earlier runs that this run finds again
         for candidate in candidates:
             if candidate.kind is FixKind.WAITING:
                 continue
@@ -108,39 +95,55 @@ class Pipeline:
             if (last is not None and last.status is ActionStatus.DONE and candidate.kind in REPEAT_AFTER_DONE
                     and not last.result.startswith(DRY_RUN)):
                 continue  # done; the image did not change since then
+            waiting = self._store.open_by_key(candidate.key)
+            if waiting is not None and waiting.post_id:
+                still_open.append(waiting)  # its post stays and waits; no new post
+                continue
             fresh.append(candidate)
         plan: Plan = self._planner.plan(run_id, fresh, targets, findings, results)
-        summary.notes += list(plan.notes) if not plan.ok else []
-        summary.agent = agent_changes(plan)
-        actions = self._actions(run_id, plan)
-
-        names = {t.id: t.name if t.kind is TargetKind.HOST else ", ".join(t.containers) for t in targets}
-        target_text = {a.id: "; ".join(names.get(tid, tid) for tid in a.target_ids) for a in actions}
-        for action in actions:
+        for note in plan.notes:
+            log.warning("planner: %s", note)
+        for change in agent_changes(plan):
+            log.info("agent: %s", change)
+        actions = self._actions(run_id, plan, targets)
+        for action in [*actions, *still_open]:
             summary.add(action)
-        summary.new = sum(1 for a in actions if not self._store.seen_before(a.key, run_id))
+        new = [a for a in actions if not self._store.seen_before(a.key, run_id)]
+        summary.new = len(new)
         summary.done_since = self._store.done_since(previous) if previous else 0
+        critical = any(a.risk is Risk.CRITICAL and a.status is not ActionStatus.AUTO for a in new)
+        summary.mention = self._settings.mattermost.mention_on_critical if critical else ""
 
-        self._clean_up(run_id, actions, set(scanned))
-        self._run_post(run_id, summary_message(summary))
-        auto = [a for a in actions if a.status is ActionStatus.AUTO]
-        self._run_post(run_id, auto_message(run_id, auto, target_text))
-        manual = [a for a in actions if a.status is ActionStatus.MANUAL]
-        if manual:
-            self._run_post(run_id, manual_message(run_id, manual, target_text))
-        for action in auto:
-            self._run_fix(action, (ActionStatus.AUTO,))
-        awaiting = [a for a in actions if a.status is ActionStatus.AWAITING]
-        for action in awaiting:
-            post_id = self._post(approval_message(action, target_text[action.id], self._settings.mattermost.callback_url))
+        self._supersede(run_id, {a.key for a in still_open}, set(scanned))
+        self._post(summary_message(summary))
+        callback = self._settings.mattermost.callback_url
+        order = (ActionStatus.AUTO, ActionStatus.AWAITING, ActionStatus.MANUAL)
+        for action in sorted(by_severity(actions), key=lambda a: order.index(a.status)):
+            post_id = self._post(fix_message(action, callback))
             if post_id:
                 self._store.set_post(action.id, post_id)
-        if awaiting:
-            self._run_post(run_id, approve_all_message(run_id, awaiting, self._settings.mattermost.callback_url))
+        for action in actions:
+            if action.status is ActionStatus.AUTO:
+                current = self._store.get(action.id) or action
+                self._post(reply(f"Approved automatically at {stamp()} (impact {action.impact.value})."),
+                           current.post_id)
+                self._run_fix(current, (ActionStatus.AUTO,))
         status = "failed" if failed else "done"
         self._store.finish_run(run_id, status, f"{len(findings)} findings, {len(actions)} actions")
         log.info("run %s %s: %d findings, %d actions", run_id, status, len(findings), len(actions))
         return run_id
+
+    def _supersede(self, run_id: str, kept: set[str], scanned: set[str]) -> None:
+        """Each earlier fix that waits, and that this run does not find again, says Superseded.
+
+        A fix of a target that this run could not scan stays. A fix without a post goes silently.
+        """
+        when = stamp()
+        for old in self._store.by_status(ActionStatus.AWAITING, ActionStatus.MANUAL):
+            if old.run_id == run_id or old.key in kept or not set(old.target_ids) <= scanned:
+                continue
+            if self._store.transition(old.id, (old.status,), ActionStatus.SUPERSEDED) and old.post_id:
+                self._update(old.post_id, superseded_message(old, when))
 
     def _upstream(self, targets: list[Target], findings: list[Finding]) -> dict[str, ImageUpdate]:
         """The registry check of each registry image with fixable findings (not Nextcloud AIO)."""
@@ -184,7 +187,8 @@ class Pipeline:
         (results / "targets.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
         return scanned_targets, findings, failed, scanned
 
-    def _actions(self, run_id: str, plan: Plan) -> list[FixAction]:
+    def _actions(self, run_id: str, plan: Plan, targets: list[Target]) -> list[FixAction]:
+        by_id = {t.id: t for t in targets}
         actions: list[FixAction] = []
         for fix in plan.fixes:
             kind = fix.candidate.kind
@@ -199,47 +203,27 @@ class Pipeline:
                 target_ids=fix.candidate.target_ids, packages=fix.packages, risk=fix.risk, impact=fix.impact,
                 summary=fix.summary, effect=fix.effect, manual_steps=fix.manual_steps,
                 finding_keys=_covered(fix.candidate.finding_keys, fix.packages, kind),
-                status=status, token=secrets.token_urlsafe(32) if status is ActionStatus.AWAITING else "",
-                remark=fix.remark,
+                status=status, remark=fix.remark,
+                token=secrets.token_urlsafe(32) if status in (ActionStatus.AWAITING, ActionStatus.MANUAL) else "",
+                target_name=target_name([by_id[t] for t in fix.candidate.target_ids if t in by_id]),
+                target_text="; ".join(_names(by_id[t]) if t in by_id else t for t in fix.candidate.target_ids),
             )
             self._store.add_action(action)
             actions.append(action)
         return actions
 
-    def _clean_up(self, run_id: str, actions: list[FixAction], scanned: set[str]) -> None:
-        """Before the new messages: delete the messages of the earlier runs, and close the earlier requests.
-
-        A request that this run asks again goes away; the new request replaces it. Each other request says
-        Superseded. A request of a target that this run could not scan stays.
-        """
-        for post_id in self._store.run_posts_before(run_id):
-            if self._delete(post_id):
-                self._store.forget_run_post(post_id)
-        again = {a.key for a in actions if a.status is ActionStatus.AWAITING}
-        when = stamp()
-        for old in self._store.by_status(ActionStatus.AWAITING):
-            if old.run_id == run_id or not set(old.target_ids) <= scanned:
-                continue
-            if not self._store.transition(old.id, (ActionStatus.AWAITING,), ActionStatus.SUPERSEDED):
-                continue  # approved in the meantime
-            if old.post_id:
-                if old.key in again:
-                    self._delete(old.post_id)
-                else:
-                    self._update(old.post_id, state_message("Superseded", old, when))
-
     def _run_fix(self, action: FixAction, old: tuple[ActionStatus, ...]) -> None:
         with self._lock:
-            with self.posts:  # after Queued
+            with self.posts:  # after the reply Queued of the approval
                 if not self._store.transition(action.id, old, ActionStatus.RUNNING):
                     return
-                current = self._store.get(action.id) or action
-                post_id = self._fix_post(current, state_message("Started", current, stamp()))
+                if old == (ActionStatus.AUTO,):
+                    self.state(action, f"Queued at {stamp()}.")
+                self.state(action, f"Started at {stamp()}.")
             outcome = self._executor.run(action)
             self._store.transition(action.id, (ActionStatus.RUNNING,),
                                    ActionStatus.DONE if outcome.ok else ActionStatus.FAILED, result=outcome.text)
-        current = replace(self._store.get(action.id) or action, post_id=post_id)
-        self._fix_post(current, result_message(current, outcome.ok, outcome.text, stamp()))
+        self.state(action, f"{'Done' if outcome.ok else 'Failed'} at {stamp()}.", outcome.text)
 
     def run_approved(self) -> int:
         """Run each approved action, one after the other. The number of actions that ran."""
@@ -254,7 +238,24 @@ class Pipeline:
         for action in self._store.by_status(ActionStatus.RUNNING):
             text = "interrupted by a restart of the service"
             if self._store.transition(action.id, (ActionStatus.RUNNING,), ActionStatus.FAILED, result=text):
-                self._fix_post(action, result_message(action, False, text, stamp()))
+                self.state(action, f"Failed at {stamp()}.", text)
+
+
+def _names(target: Target) -> str:
+    return target.name if target.kind is TargetKind.HOST else ", ".join(target.containers) or target.name
+
+
+def target_name(targets: list[Target]) -> str:
+    """The short name of the targets for a header: host, a container, two containers, or prefix (N containers)."""
+    names: list[str] = []
+    for target in targets:
+        for name in ([target.name] if target.kind is TargetKind.HOST else list(target.containers) or [target.name]):
+            if name not in names:
+                names.append(name)
+    if len(names) <= 2:
+        return ", ".join(names)
+    prefix = os.path.commonprefix(names).rstrip("-_.")
+    return f"{prefix if len(prefix) >= 3 else names[0]} ({len(names)} containers)"
 
 
 def _covered(keys: tuple[str, ...], packages: tuple[str, ...], kind: FixKind) -> tuple[str, ...]:

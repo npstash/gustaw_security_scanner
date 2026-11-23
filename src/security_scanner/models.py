@@ -191,7 +191,9 @@ class FixAction:
     finding_keys: tuple[str, ...]
     status: ActionStatus = ActionStatus.PLANNED
     remark: str = ""  # a remark of the planner, e.g. that the fix has little value
-    post_id: str = ""  # the Mattermost post of the fix: its approval request, then its state and its result
+    post_id: str = ""  # the root post of the fix in Mattermost; its thread has the state changes
+    target_name: str = ""  # the short name for the header, e.g. host or nextcloud-aio (9 containers)
+    target_text: str = ""  # each container of the targets
     token: str = ""
     approved_by: str = ""
     approved_at: str = ""  # ISO 8601, UTC

@@ -56,3 +56,10 @@
 - 20261123-07 Nestor 893c750c7687 A time in a message is the local time of the host, with the zone
 - 20261123-08 Opus-5.5 893c750c7687 A request of a target that the new scan could not scan stays; a queued or running fix is not superseded
 - 20261123-09 Nestor 893c750c7687 The daily scan runs at 22:00
+- 20261123-10 Nestor 2c473dae4bcf The service deletes no post; a deleted post shows "(message deleted)" in the open apps
+- 20261123-11 Nestor 2c473dae4bcf Each fix has one root post with the target name first; each state change is a reply in its thread, and the root post shows the last state; there is no list of automatic or manual fixes and no Approve all
+- 20261123-12 Nestor 2c473dae4bcf An earlier fix that still waits and is found again keeps its post; only a fix that waits and is not found again becomes "Superseded at <time>", with only its header
+- 20261123-13 Nestor 2c473dae4bcf A manual fix has a Mark done button: its header gets a tick and a reply; it is posted again only after it was marked done
+- 20261123-14 Nestor 2c473dae4bcf The summary has only counts and the names of the failed targets; the scan label is its local start time, e.g. 2026-11-23 19:10
+- 20261123-15 Nestor 2c473dae4bcf A new critical fix that is not automatic mentions mattermost.mention_on_critical, by default all
+- 20261123-16 Nestor 2c473dae4bcf scan --dry-run changes nothing in one run

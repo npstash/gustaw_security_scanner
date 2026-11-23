@@ -25,6 +25,8 @@ mattermost:
   # Mattermost must allow it: ServiceSettings.AllowedUntrustedInternalConnections.
   callback_url: http://security_scanner:8080/mattermost/action
   token_secret: mattermost_token
+  # Mentioned in the summary when a scan finds a new critical fix that is not automatic. Empty: no mention.
+  mention_on_critical: all
 
 trivy:
   # Pin the image with its digest. Check the signature with cosign before a change (README.md).

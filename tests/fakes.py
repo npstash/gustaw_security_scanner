@@ -39,20 +39,26 @@ class FakeRunner(CommandRunner):
 
 
 class FakePoster(Poster):
-    """Keeps the posts of the channel: post ID -> message. ``messages`` has each posted message in order."""
+    """Keeps the posts of the channel: post ID -> message, and the replies of each root post."""
 
     def __init__(self) -> None:
-        self.messages: list[dict[str, object]] = []
+        self.messages: list[dict[str, object]] = []  # each root post, in order
         self.channel: dict[str, dict[str, object]] = {}
-        self.log: list[tuple[str, str]] = []  # (post, update or delete; the post ID)
+        self.replies: dict[str, list[str]] = {}  # root post ID -> the texts of its replies
+        self.log: list[tuple[str, str]] = []  # (post, reply or update; the post ID)
         self._next = 0
 
-    def post(self, payload: dict[str, object]) -> str:
+    def post(self, payload: dict[str, object], root_id: str = "") -> str:
         self._next += 1
         post_id = f"p{self._next}"
-        self.messages.append(payload)
-        self.channel[post_id] = payload
-        self.log.append(("post", post_id))
+        if root_id:
+            assert root_id in self.channel, root_id
+            self.replies.setdefault(root_id, []).append(str(payload["text"]))
+            self.log.append(("reply", root_id))
+        else:
+            self.messages.append(payload)
+            self.channel[post_id] = payload
+            self.log.append(("post", post_id))
         return post_id
 
     def update(self, post_id: str, payload: dict[str, object]) -> None:
@@ -60,15 +66,11 @@ class FakePoster(Poster):
         self.channel[post_id] = payload
         self.log.append(("update", post_id))
 
-    def delete(self, post_id: str) -> None:
-        self.channel.pop(post_id, None)
-        self.log.append(("delete", post_id))
-
     def text_of(self, post_id: str) -> str:
-        return json.dumps(self.channel[post_id])
+        return json.dumps(self.channel[post_id], ensure_ascii=False)
 
     def texts(self) -> str:
-        return "\n".join(json.dumps(m) for m in self.messages)
+        return "\n".join(json.dumps(m, ensure_ascii=False) for m in self.messages)
 
 
 DIGEST = "aquasec/trivy:0.76.2@sha256:" + "a" * 64

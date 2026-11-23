@@ -24,33 +24,34 @@ One run does these steps:
    See "Risk and impact".
 6. **Plan.** An agent of the Agent Broker gets the candidates and returns declarative data: the packages of an apt fix,
    a higher risk or impact, the texts and a remark. It returns no command. See "Plan".
-7. **Clean-up.** The service deletes the summary, the lists and the **Approve all** message of the earlier scans.
-   It deletes each earlier approval request that this scan asks again. Each other earlier request becomes
-   "Superseded at <time>". A request of a target that this scan could not scan stays.
-8. **Summary.** Mattermost gets one line for each way to apply the fixes (automatic, approval, approval with a
-   reboot, manual), with the number of fixes by risk. Then the counts: images that wait for an upstream fix, new
-   fixes, fixes done since the last scan. One line tells what the agent changed.
-9. **Automatic fixes.** Mattermost gets a numbered list of the low-impact fixes, with risk, impact, target and
-   information. The service runs them.
-10. **Manual fixes.** Mattermost gets the manual fixes by severity, with exact steps: the file and the line to change,
-    the commit, the deploy command and the check. A person or a coding agent can follow them.
-11. **Approvals.** Mattermost gets one message with an **Approve** button for each medium-impact or high-impact
-    fix, and one message with **Approve all**. An approval has no timeout. The service runs a fix when it is
-    approved.
+7. **Superseded.** Each earlier fix that waits, and that this scan does not find again, keeps only its header
+   and "Superseded at <time>". A fix of a target that this scan could not scan stays. The service deletes no post.
+8. **Summary.** Mattermost gets one line for each way to apply the fixes (automatic, approval with a service restart,
+   approval with a reboot, manual), with the number of fixes by risk. Then the counts: images that wait for an
+   upstream fix, new fixes, fixes done since the last scan, and the targets that failed. A new critical fix that is
+   not automatic adds a mention of `mattermost.mention_on_critical`, by default `@all`.
+9. **Fixes.** Each new fix gets one post: `<target> — <summary>`, risk, impact, target, information and, for a
+   manual fix, the steps. A fix that waits has a button: **Approve**, or **Mark done** for a manual fix. A fix that
+   still waits from an earlier scan gets no new post.
+10. **Automatic fixes.** The service runs the low-impact fixes after their posts.
 
-Each fix has one message, and the service changes it for each state:
+Each state change of a fix is a reply in the thread of its post. The post shows the last state.
 
-| State | Message |
+| Reply | When |
 | --- | --- |
-| Approved | `Queued at <time> by @<user>.` The request of the fix changes. **Approve all** also deletes its message |
-| Started | `Started at <time>.` An automatic fix gets a new message |
-| Ended | `Done at <time>.` or `Failed at <time>.`, with the approver and the output of the commands |
+| `Approved at <time> by <user>.` or `Approved automatically at <time> (impact low).` | The approval |
+| `Queued at <time>.` | The fix waits for the worker |
+| `Started at <time>.` | The worker runs the fix |
+| `Done at <time>.` or `Failed at <time>.`, with the output of the commands | The fix ended |
+| `Marked done at <time> by <user>.` | A person did a manual fix. Its header gets ✅ |
+
+A manual fix that is marked done, and that a later scan finds again, gets a new post.
 
 Risk and impact have a colour mark, because Mattermost cannot colour words. Risk: 🔴 critical, 🟠 high, 🟢 low.
 Impact: 🔴 high, 🟠 medium, 🟢 low. A time is the local time of the host, with the zone.
 
 The service runs a scan each day at `schedule`; `schedule: off` turns the daily scan off. `python -m security_scanner scan`
-runs one scan now.
+runs one scan now. `scan --dry-run` runs one scan that changes nothing.
 
 ## Risk and impact
 
@@ -88,7 +89,7 @@ checked values: package names, or the Compose labels of the current containers o
   of the host.
 - With `apply_fixes: false`, each fix only reports its commands.
 - A `pull_recreate` or `aio_update` fix that is done is not proposed again for the same image.
-- A fix that waits for an approval is not proposed again. The next run lists it with **Approve all**.
+- A fix that waits for an approval or for a person is not proposed again. Its post stays.
 
 ## Upstream
 

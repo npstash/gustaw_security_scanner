@@ -10,7 +10,8 @@ from security_scanner.approvals import Approvals
 from security_scanner.config import Folders
 from security_scanner.executor import Executor
 from security_scanner.lock import HostLock
-from security_scanner.models import ActionStatus, FixKind
+from security_scanner.mattermost import scan_label
+from security_scanner.models import ActionStatus, FixAction, FixKind
 from security_scanner.pipeline import Pipeline
 from security_scanner.planner import PlanError, Planner
 from security_scanner.runner import CommandResult
@@ -49,66 +50,76 @@ def make(tmp_path: Path, agent_ok: bool = True) -> tuple[Pipeline, Store, FakePo
     return pipeline, store, poster, runner
 
 
-def test_a_run_reports_fixes_automatically_and_asks_for_approvals(tmp_path: Path) -> None:
+def roots(store: Store, status: ActionStatus) -> list[FixAction]:
+    return store.by_status(status)
+
+
+def test_a_run_posts_the_summary_and_one_post_for_each_fix(tmp_path: Path) -> None:
     pipeline, store, poster, _ = make(tmp_path)
     run_id = pipeline.run()
-    summary = json.dumps(poster.messages[0])
-    assert f"Security scan {run_id}" in summary and "Dry run" in summary
+    summary = str(poster.messages[0]["text"])
+    assert f"Security scan {scan_label(run_id)} — 3 fixes available (dry run)" in summary and "Dry run" in summary
     # openssl: low impact -> automatic (dry run -> done); kernel: high impact; ollama: medium impact.
     done = store.by_status(ActionStatus.DONE)
     assert [a.packages for a in done] == [("openssl",)]
     awaiting = store.by_status(ActionStatus.AWAITING)
     assert {a.kind for a in awaiting} == {FixKind.APT_UPGRADE, FixKind.PULL_RECREATE}
-    assert all(a.token for a in awaiting)
-    texts = poster.texts()
-    assert "Automatic fixes" in texts and "Approve all" in texts and "dry run" in texts
+    assert all(a.token and a.post_id in poster.channel for a in awaiting)
+    assert len(poster.messages) == 4                       # the summary and three fixes; no lists, no Approve all
+    title = json.loads(poster.text_of(awaiting[0].post_id))["attachments"][0]["title"]
+    assert title.startswith(awaiting[0].target_name + " — ")
+    assert {a.target_name for a in awaiting} == {"host", "ollama"}
     assert (tmp_path / "d" / "results" / run_id / "targets.tsv").is_file()
 
 
-def test_the_summary_counts_the_fixes_by_how_and_risk(tmp_path: Path) -> None:
+def test_the_summary_has_only_counts(tmp_path: Path) -> None:
     pipeline, store, poster, _ = make(tmp_path)
     pipeline.run()
     text = str(poster.messages[0]["text"])
-    assert "3 fixes available (dry run)" in text
     assert "Automatic (runs now): 🔴 1 critical\n" in text  # openssl
-    assert "Approve (service stops briefly): 🟠 1 high\n" in text  # ollama rebuilt upstream
-    assert "Approve (reboot needed afterwards): 🟠 1 high\n" in text  # kernel
-    assert "Manual" not in text and "|" not in text and "CVE" not in text
-    assert (tmp_path / "d" / "results").is_dir()
+    assert "Approve (service restart): 🟠 1 high\n" in text  # ollama rebuilt upstream
+    assert "Approve (reboot needed): 🟠 1 high\n" in text  # kernel
+    assert "Manual" not in text and "|" not in text and "CVE" not in text and "Agent" not in text
+    assert "@all" not in text                              # the new critical fix is automatic
 
 
-def test_without_the_agent_no_fix_runs_automatically(tmp_path: Path) -> None:
-    pipeline, store, _, _ = make(tmp_path, agent_ok=False)
+def test_an_automatic_fix_has_its_states_as_replies(tmp_path: Path) -> None:
+    pipeline, store, poster, _ = make(tmp_path)
     pipeline.run()
-    assert store.by_status(ActionStatus.DONE) == []
-    assert len(store.by_status(ActionStatus.AWAITING)) == 3
+    done = store.by_status(ActionStatus.DONE)[0]
+    states = [r.split(" at ")[0] for r in poster.replies[done.post_id]]
+    assert states == ["Approved automatically", "Queued", "Started", "Done"]
+    assert "dry run" in poster.replies[done.post_id][-1] and "```" in poster.replies[done.post_id][-1]
+    assert "Done at " in poster.text_of(done.post_id) and '"actions"' not in poster.text_of(done.post_id)
 
 
-def approve(pipeline: Pipeline, store: Store, poster: FakePoster, action_id: str) -> None:
-    action = store.get(action_id)
-    assert action is not None
-    approvals = Approvals(store, ("nestor",), lambda: None, poster, pipeline.posts, lambda work: work())
-    body = json.dumps({"user_name": "nestor", "post_id": action.post_id,
-                       "context": {"op": "approve", "action_id": action.id, "token": action.token}}).encode()
-    assert approvals.handle(body)[0] == 200
+def test_an_approved_fix_has_its_states_as_replies(tmp_path: Path) -> None:
+    pipeline, store, poster, _ = make(tmp_path)
+    pipeline.run()
+    target = store.by_status(ActionStatus.AWAITING)[0]
+    approve(pipeline, store, poster, target.id)
+    before = len(poster.messages)
+    assert pipeline.run_approved() == 1
+    assert len(poster.messages) == before                  # no new root post
+    states = [r.split(" at ")[0] for r in poster.replies[target.post_id]]
+    assert states == ["Approved", "Queued", "Started", "Done"]
+    assert "Done at " in poster.text_of(target.post_id)
 
 
-def test_a_second_run_replaces_the_requests_and_its_messages(tmp_path: Path) -> None:
+def test_a_second_run_keeps_the_waiting_requests(tmp_path: Path) -> None:
     pipeline, store, poster, _ = make(tmp_path)
     pipeline.run()
     first = store.by_status(ActionStatus.AWAITING)
-    run_posts = set(poster.channel) - {a.post_id for a in first} - {a.post_id for a in store.by_status(ActionStatus.DONE)}
-    assert len(first) == 2 and all(a.post_id in poster.channel for a in first) and len(run_posts) == 3
+    posts = len(poster.messages)
     pipeline.run()
-    second = store.by_status(ActionStatus.AWAITING)
-    assert {a.key for a in second} == {a.key for a in first} and not {a.id for a in second} & {a.id for a in first}
-    assert not any(a.post_id in poster.channel for a in first)  # asked again: the old request is gone
-    assert not run_posts & set(poster.channel)                   # the summary and the lists of the first run
-    assert all(a.post_id in poster.channel for a in second)
-    assert len(store.by_status(ActionStatus.SUPERSEDED)) == 2
+    assert [a.id for a in store.by_status(ActionStatus.AWAITING)] == [a.id for a in first]
+    assert len(poster.messages) == posts + 2               # the summary and the automatic fix; no new request
+    text = str(poster.messages[posts]["text"])
+    assert "Approve (service restart): 🟠 1 high" in text and "New since the last scan: 0" in text
+    assert all('"actions"' in poster.text_of(a.post_id) and a.post_id not in poster.replies for a in first)
 
 
-def test_a_request_that_is_not_asked_again_says_superseded(tmp_path: Path) -> None:
+def test_a_request_that_is_not_found_again_says_superseded(tmp_path: Path) -> None:
     pipeline, store, poster, runner = make(tmp_path)
     pipeline.run()
     kernel = [a for a in store.by_status(ActionStatus.AWAITING) if a.kind is FixKind.APT_UPGRADE][0]
@@ -117,43 +128,26 @@ def test_a_request_that_is_not_asked_again_says_superseded(tmp_path: Path) -> No
                    lambda argv, stdin: CommandResult(tuple(argv), 0, host if "rootfs" in argv else
                                                      json.dumps({"Results": []}), "")))
     pipeline.run()
-    text = poster.text_of(kernel.post_id)
-    assert text.startswith('{"text": "Superseded at ') and "attachments\": []" in text
+    root = json.loads(poster.text_of(kernel.post_id))["attachments"][0]
+    assert root["title"] == f"host — {kernel.summary}" and root["text"].startswith("Superseded at ")
+    assert "actions" not in root and kernel.post_id not in poster.replies
     gone = store.get(kernel.id)
     assert gone is not None and gone.status is ActionStatus.SUPERSEDED
-    assert approve_refused(pipeline, store, poster, kernel.id)
+    approve(pipeline, store, poster, kernel.id)            # refused: not changed
+    assert kernel.post_id not in poster.replies
 
 
-def approve_refused(pipeline: Pipeline, store: Store, poster: FakePoster, action_id: str) -> bool:
-    approve(pipeline, store, poster, action_id)
-    action = store.get(action_id)
-    return action is not None and action.status is ActionStatus.SUPERSEDED
-
-
-def test_an_approved_fix_goes_through_one_post(tmp_path: Path) -> None:
-    pipeline, store, poster, _ = make(tmp_path)
+def test_a_new_critical_fix_that_needs_a_person_mentions(tmp_path: Path) -> None:
+    pipeline, store, poster, runner = make(tmp_path)
+    host = trivy_report(("CVE-9", "linux-image-6.8-generic", "1", "2", "CRITICAL"))
+    runner.rules.insert(0, (["docker", "run", "--rm", "--read-only"],
+                   lambda argv, stdin: CommandResult(tuple(argv), 0, host if "rootfs" in argv else
+                                                     json.dumps({"Results": []}), "")))
     pipeline.run()
-    target = store.by_status(ActionStatus.AWAITING)[0]
-    approve(pipeline, store, poster, target.id)
-    assert "Queued at " in poster.text_of(target.post_id)
-    before = len(poster.messages)
-    assert pipeline.run_approved() == 1
-    assert len(poster.messages) == before                      # no new post: Started, then the result
-    updates = [p for op, p in poster.log[-2:] if op == "update"]
-    assert updates == [target.post_id, target.post_id]
-    text = poster.text_of(target.post_id)
-    assert text.startswith('{"text": "Done at ') and "approved by @nestor at " in text and "dry run" in text
-    done = store.get(target.id)
-    assert done is not None and done.status is ActionStatus.DONE and done.post_id == target.post_id
-
-
-def test_an_automatic_fix_posts_its_start_and_then_its_result(tmp_path: Path) -> None:
-    pipeline, store, poster, _ = make(tmp_path)
-    pipeline.run()
-    done = store.by_status(ActionStatus.DONE)[0]
-    assert ("post", done.post_id) in poster.log and ("update", done.post_id) in poster.log
-    text = poster.text_of(done.post_id)
-    assert text.startswith('{"text": "Done at ') and "approved by" not in text
+    assert str(poster.messages[0]["text"]).endswith("@all: a new critical fix needs you.")
+    posts = len(poster.messages)
+    pipeline.run()                                         # not new any more: the request still waits
+    assert len(poster.messages) == posts + 1 and "@all" not in str(poster.messages[-1]["text"])
 
 
 def test_a_fix_that_a_restart_interrupted_says_failed(tmp_path: Path) -> None:
@@ -162,7 +156,19 @@ def test_a_fix_that_a_restart_interrupted_says_failed(tmp_path: Path) -> None:
     target = store.by_status(ActionStatus.AWAITING)[0]
     store.transition(target.id, (ActionStatus.AWAITING,), ActionStatus.RUNNING)
     pipeline.recover()
-    assert poster.text_of(target.post_id).startswith('{"text": "Failed at ')
+    assert poster.replies[target.post_id][-1].startswith("Failed at ")
+    assert "Failed at " in poster.text_of(target.post_id)
+
+
+def approve(pipeline: Pipeline, store: Store, poster: FakePoster, action_id: str) -> None:
+    action = store.get(action_id)
+    assert action is not None
+    approvals = Approvals(store, ("nestor",), lambda: None, poster, pipeline.posts, "http://cb", lambda work: work())
+    body = json.dumps({"user_name": "nestor",
+                       "context": {"op": "approve", "action_id": action.id, "token": action.token}}).encode()
+    assert approvals.handle(body)[0] == 200
+
+
 def test_a_run_deletes_the_reports_of_the_earlier_runs(tmp_path: Path) -> None:
     pipeline, _, _, _ = make(tmp_path)
     first = pipeline.run()

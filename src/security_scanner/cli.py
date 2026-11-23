@@ -61,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="security_scanner")
     parser.add_argument("command", nargs="?", default="serve", choices=["serve", "scan", "check"])
     parser.add_argument("--model", help="scan: the planner model of this run (agent:model), one of planner.models")
+    parser.add_argument("--dry-run", action="store_true", help="scan: change nothing in this run (apply_fixes off)")
     args = parser.parse_args(argv)
     folders = Folders.from_env(environment())
     _logging("INFO", None)
@@ -70,6 +71,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.command != "scan":
                 raise ConfigError("--model works only with scan")
             settings = replace(settings, planner=settings.planner.choose(args.model))
+        if args.dry_run:
+            if args.command != "scan":
+                raise ConfigError("--dry-run works only with scan")
+            settings = replace(settings, apply_fixes=False)
         _logging(settings.log_level, folders)
         store, pipeline, poster = _build(settings, folders)
     except (ConfigError, secrets_proxy.SecretError, dependencies.DependencyError, PostError, OSError) as exc:

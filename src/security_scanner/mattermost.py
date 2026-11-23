@@ -14,16 +14,16 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .models import ActionStatus, FixAction, Impact, Risk
+from .models import ActionStatus, FixAction, FixKind, Impact, Risk
 
 log = logging.getLogger(__name__)
 
 RISK_COLOR = {Risk.CRITICAL: "#d24b4e", Risk.HIGH: "#e8a33d", Risk.LOW: "#3d7be8"}
 RISKS: tuple[Risk, ...] = (Risk.CRITICAL, Risk.HIGH, Risk.LOW)
 ROW_AUTO = "Automatic (runs now)"
-ROW_APPROVE = "Approve (service stops briefly)"
-ROW_REBOOT = "Approve (reboot needed afterwards)"
-ROW_MANUAL = "Manual (steps below)"
+ROW_APPROVE = "Approve (service restart)"
+ROW_REBOOT = "Approve (reboot needed)"
+ROW_MANUAL = "Manual"
 ROWS: tuple[str, ...] = (ROW_AUTO, ROW_APPROVE, ROW_REBOOT, ROW_MANUAL)
 
 
@@ -33,16 +33,12 @@ class PostError(RuntimeError):
 
 class Poster(ABC):
     @abstractmethod
-    def post(self, payload: dict[str, object]) -> str:
-        """Post one message. Give its post ID. Raise PostError."""
+    def post(self, payload: dict[str, object], root_id: str = "") -> str:
+        """Post one message, or a reply in the thread of root_id. Give its post ID. Raise PostError."""
 
     @abstractmethod
     def update(self, post_id: str, payload: dict[str, object]) -> None:
         """Replace the message and its attachments. Raise PostError."""
-
-    @abstractmethod
-    def delete(self, post_id: str) -> None:
-        """Delete the post. A post that is gone already is not an error. Raise PostError."""
 
 
 class ApiPoster(Poster):
@@ -97,8 +93,11 @@ class ApiPoster(Poster):
         self._channel_of()
         return name if isinstance(name, str) else ""
 
-    def post(self, payload: dict[str, object]) -> str:
-        created = self._call("POST", "/api/v4/posts", {"channel_id": self._channel_of(), **self._body(payload)})
+    def post(self, payload: dict[str, object], root_id: str = "") -> str:
+        body = {"channel_id": self._channel_of(), **self._body(payload)}
+        if root_id:
+            body["root_id"] = root_id
+        created = self._call("POST", "/api/v4/posts", body)
         post_id = created.get("id") if isinstance(created, dict) else None
         if not isinstance(post_id, str):
             raise PostError("Mattermost gave no post ID")
@@ -109,21 +108,22 @@ class ApiPoster(Poster):
         body.setdefault("props", {"attachments": []})
         self._call("PUT", f"/api/v4/posts/{urllib.parse.quote(post_id)}/patch", body)
 
-    def delete(self, post_id: str) -> None:
-        try:
-            self._call("DELETE", f"/api/v4/posts/{urllib.parse.quote(post_id)}")
-        except PostError as exc:
-            if "HTTP 404" not in str(exc):  # a 404: it is gone already
-                raise
-
 
 def row_of(action: FixAction) -> str:
-    """The row of the summary table for an open fix."""
+    """The row of the summary for an open fix."""
     if action.status is ActionStatus.AUTO:
         return ROW_AUTO
     if action.status is ActionStatus.MANUAL:
         return ROW_MANUAL
     return ROW_REBOOT if action.impact is Impact.HIGH else ROW_APPROVE
+
+
+def scan_label(run_id: str) -> str:
+    """The start of a run as a label, e.g. 2026-11-23 19:10 for the run 20261123-191049-b933."""
+    try:
+        return datetime.strptime(run_id[:15], "%Y%m%d-%H%M%S").strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return run_id
 
 
 @dataclass
@@ -132,12 +132,11 @@ class Summary:
     dry_run: bool
     counts: dict[str, Counter[Risk]] = field(default_factory=dict)  # row -> number of fixes by risk
     waiting_upstream: int = 0  # images without a fix upstream
-    new: int = 0  # fixes that this run found first
+    new: int = 0  # fixes that no earlier run found
     done_since: int = 0  # fixes done since the last run
     scanned: int = 0
-    failed: list[str] = field(default_factory=list)
-    agent: list[str] = field(default_factory=list)  # what the agent changed
-    notes: list[str] = field(default_factory=list)  # problems of the run
+    failed: list[str] = field(default_factory=list)  # the names of the targets that this run could not scan
+    mention: str = ""  # a user or a group to mention, e.g. all; empty: no mention
 
     def add(self, action: FixAction) -> None:
         self.counts.setdefault(row_of(action), Counter())[action.risk] += 1
@@ -151,6 +150,7 @@ RISK_ICON = {Risk.CRITICAL: "🔴", Risk.HIGH: "🟠", Risk.LOW: "🟢"}
 IMPACT_ICON = {Impact.HIGH: "🔴", Impact.MEDIUM: "🟠", Impact.LOW: "🟢"}
 ORDER = {Risk.CRITICAL: 0, Risk.HIGH: 1, Risk.LOW: 2}
 IMPACT_ORDER = {Impact.HIGH: 0, Impact.MEDIUM: 1, Impact.LOW: 2}
+DONE_MARK = "✅ "
 
 
 def risk_text(risk: Risk) -> str:
@@ -161,16 +161,12 @@ def impact_text(impact: Impact) -> str:
     return f"{IMPACT_ICON[impact]} {impact.value}"
 
 
-def values(action: FixAction, target: str) -> str:
-    return f"risk: {risk_text(action.risk)}, impact: {impact_text(action.impact)}, target: {target or '-'}"
-
-
 def by_severity(actions: list[FixAction]) -> list[FixAction]:
-    return sorted(actions, key=lambda a: (ORDER[a.risk], IMPACT_ORDER[a.impact], a.summary))
+    return sorted(actions, key=lambda a: (ORDER[a.risk], IMPACT_ORDER[a.impact], a.target_name, a.summary))
 
 
 def summary_message(summary: Summary) -> dict[str, object]:
-    title = f"#### Security scan {summary.run_id} — {summary.total} fixes available"
+    title = f"#### Security scan {scan_label(summary.run_id)} — {summary.total} fixes available"
     lines = [title + (" (dry run)" if summary.dry_run else ""), ""]
     for row in ROWS:
         counts = summary.counts.get(row, Counter())
@@ -183,36 +179,10 @@ def summary_message(summary: Summary) -> dict[str, object]:
                  f"{summary.new} · Done since the last scan: {summary.done_since}")
     lines.append(f"Scanned {summary.scanned} targets, {len(summary.failed)} failed."
                  + (" **Dry run:** no fix changes the system." if summary.dry_run else ""))
-    for failure in summary.failed[:5]:
-        lines.append(f"- Scan failed: {failure}")
-    if summary.agent:
-        lines.append("Agent: " + "; ".join(summary.agent[:6]) + ".")
-    for note in summary.notes[:5]:
-        lines.append(f"- {note}")
+    lines += [f"- Scan failed: {name}" for name in summary.failed]
+    if summary.mention:
+        lines += ["", f"@{summary.mention}: a new critical fix needs you."]
     return {"text": "\n".join(lines)}
-
-
-def _remark(action: FixAction) -> str:
-    return f" *Remark: {action.remark}*" if action.remark else ""
-
-
-def _numbered(actions: list[FixAction], targets: dict[str, str], steps: bool) -> list[str]:
-    lines: list[str] = []
-    for number, action in enumerate(actions, 1):
-        lines.append(f"{number}. **{action.summary}**")
-        lines.append(f"    - {values(action, targets.get(action.id, ''))}")
-        lines.append(f"    - info: {action.effect}{_remark(action)}")
-        if steps and action.manual_steps:
-            lines.append("    - steps:")
-            lines += [f"        {i}. {step}" for i, step in enumerate(action.manual_steps, 1)]
-    return lines
-
-
-def auto_message(run_id: str, actions: list[FixAction], targets: dict[str, str]) -> dict[str, object]:
-    if not actions:
-        return {"text": f"#### Automatic fixes of {run_id}\nNone."}
-    lines = [f"#### Automatic fixes of {run_id}", "These fixes run now, without an approval:", ""]
-    return {"text": "\n".join(lines + _numbered(by_severity(actions), targets, steps=False))}
 
 
 def button(label: str, callback_url: str, context: dict[str, object], style: str) -> dict[str, object]:
@@ -220,23 +190,36 @@ def button(label: str, callback_url: str, context: dict[str, object], style: str
             "style": style, "integration": {"url": callback_url, "context": context}}
 
 
-def _steps(steps: tuple[str, ...]) -> str:
-    return "\n".join(f"{i}. {step}" for i, step in enumerate(steps, 1))
+def header(action: FixAction) -> str:
+    """The name of the target first, e.g. "agent_broker — Rebuild the image …"."""
+    marked = DONE_MARK if action.kind is FixKind.MANUAL and action.status is ActionStatus.DONE else ""
+    return f"{marked}{action.target_name or '-'} — {action.summary}"
 
 
-def approval_message(action: FixAction, targets: str, callback_url: str) -> dict[str, object]:
-    text = f"{values(action, targets)}\n\n{action.effect}{_remark(action)}"
+def fix_message(action: FixAction, callback_url: str = "", state: str = "") -> dict[str, object]:
+    """The root post of a fix. ``state`` is the last state, e.g. "Done at …". A waiting fix has its button."""
+    lines = [f"risk: {risk_text(action.risk)}, impact: {impact_text(action.impact)}, "
+             f"target: {action.target_text or '-'}",
+             f"info: {action.effect}" + (f" *Remark: {action.remark}*" if action.remark else "")]
     if action.manual_steps:
-        text += "\n\nSteps:\n" + _steps(action.manual_steps)
-    attachment: dict[str, object] = {
-        "fallback": f"Approval needed: {action.summary}",
-        "color": RISK_COLOR[action.risk],
-        "title": action.summary,
-        "text": text,
-        "footer": f"action {action.id}",
-        "actions": [button("Approve", callback_url,
-                           {"op": "approve", "action_id": action.id, "token": action.token}, "primary")],
-    }
+        lines.append("steps:")
+        lines += [f"{i}. {step}" for i, step in enumerate(action.manual_steps, 1)]
+    if state:
+        lines += ["", f"**{state}**"]
+    attachment: dict[str, object] = {"fallback": header(action), "color": RISK_COLOR[action.risk],
+                                     "title": header(action), "text": "\n".join(lines)}
+    context: dict[str, object] = {"action_id": action.id, "token": action.token}
+    if action.status is ActionStatus.AWAITING:
+        attachment["actions"] = [button("Approve", callback_url, {"op": "approve", **context}, "primary")]
+    elif action.status is ActionStatus.MANUAL:
+        attachment["actions"] = [button("Mark done", callback_url, {"op": "mark_done", **context}, "default")]
+    return {"text": "", "attachments": [attachment]}
+
+
+def superseded_message(action: FixAction, when: str) -> dict[str, object]:
+    """A fix that waited and is not open any more: only its header stays."""
+    attachment: dict[str, object] = {"fallback": header(action), "color": "#8e8e8e", "title": header(action),
+                                     "text": f"Superseded at {when}."}
     return {"text": "", "attachments": [attachment]}
 
 
@@ -245,44 +228,11 @@ def stamp(moment: datetime | None = None) -> str:
     return (moment or datetime.now()).astimezone().strftime("%Y-%m-%d %H:%M %Z")
 
 
-def stamp_of(iso: str) -> str:
-    """The stamp of an ISO 8601 time of the store."""
-    return stamp(datetime.fromisoformat(iso)) if iso else "-"
+def reply(text: str) -> dict[str, object]:
+    """A reply in the thread of a fix: one state change."""
+    return {"text": text}
 
 
-def state_message(state: str, action: FixAction, when: str) -> dict[str, object]:
-    """One line with the state and the time, then the summary, e.g. "Started at …" or "Superseded at …"."""
-    return {"text": f"{state} at {when}.\n- {action.summary}", "attachments": []}
-
-
-def queued_message(action: FixAction, user: str, when: str) -> dict[str, object]:
-    return {"text": f"Queued at {when} by @{user}.\n- {action.summary}", "attachments": []}
-
-
-def approve_all_message(run_id: str, actions: list[FixAction], callback_url: str) -> dict[str, object]:
-    items: list[object] = [[a.id, a.token] for a in actions]
-    lines = [f"#### Approvals of {run_id}", f"{len(actions)} fixes wait for an approval. Approve each one above,"
-             " or all of them here:"]
-    lines += [f"- {a.summary} (risk: {risk_text(a.risk)}, impact: {impact_text(a.impact)})"
-              for a in by_severity(actions)]
-    attachment: dict[str, object] = {
-        "fallback": "Approve all",
-        "text": "\n".join(lines),
-        "actions": [button("Approve all", callback_url, {"op": "approve_all", "items": items}, "danger")],
-    }
-    return {"text": "", "attachments": [attachment]}
-
-
-def manual_message(run_id: str, actions: list[FixAction], targets: dict[str, str]) -> dict[str, object]:
-    lines = [f"#### Manual fixes of {run_id}", "The pipeline does not do these fixes. Follow the steps, or give them "
-             "to a coding agent.", ""]
-    return {"text": "\n".join(lines + _numbered(by_severity(actions), targets, steps=True))}
-
-
-def result_message(action: FixAction, ok: bool, text: str, when: str) -> dict[str, object]:
-    """The result replaces the message of the fix: its approval request, or its start for an automatic fix."""
-    lines = [f"{'Done' if ok else 'Failed'} at {when}.", f"- {action.summary}"]
-    if action.approved_by:
-        lines.append(f"- approved by @{action.approved_by} at {stamp_of(action.approved_at)}")
+def output_reply(state: str, text: str) -> dict[str, object]:
     body = text if len(text) < 3500 else text[:3500] + "\n…"
-    return {"text": "\n".join(lines) + f"\n```\n{body}\n```", "attachments": []}
+    return {"text": f"{state}\n```\n{body}\n```"}
