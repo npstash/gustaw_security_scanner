@@ -34,12 +34,14 @@ trivy:
 # The planner agent through the Agent Broker. Each batch of candidates is one session with only these tools.
 planner:
   url: https://<host>:38443
-  agent: claude
-  # The models that the scanner can use (model IDs of GET /models of the agent), and the default.
-  models: [<model>, <model>]
-  model: <model>
-  effort: medium              # optional; without it: the default effort of the agent
-  allow_tools: [WebSearch, WebFetch]
+  # The settings of each agent of the broker: the only tools of a session (tool names of the agent), and the effort.
+  agents:
+    claude: {tools: [WebSearch, WebFetch], effort: medium}
+    opencode: {tools: [webfetch, websearch]}
+  # The models that the scanner can use (agent:model, a model ID of GET /models of the agent), and the default.
+  # `scan --model <agent:model>` uses another one for one run.
+  models: [claude:<model>, claude:<model>]
+  model: claude:<model>
   workspace: security_scanner
   batch: 5
   timeout_seconds: 1800

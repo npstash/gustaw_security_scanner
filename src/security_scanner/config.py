@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -53,18 +53,35 @@ class TrivySettings:
 
 
 @dataclass(frozen=True)
+class PlannerAgent:
+    """The settings of one agent of the broker for the planner."""
+
+    tools: tuple[str, ...]  # the only tools of a session, by the tool names of the agent
+    effort: str | None  # an effort of GET /efforts of the agent; None: the default of the agent
+
+
+@dataclass(frozen=True)
 class PlannerSettings:
-    """The planner agent through the Agent Broker."""
+    """The planner agent through the Agent Broker. agent, model, effort and allow_tools are the chosen model."""
 
     url: str  # e.g. https://<host>:38443
     agent: str  # the agent of the broker, e.g. claude
-    model: str  # the default model: one of `models`
-    models: tuple[str, ...]  # the models that the scanner can use: model IDs of GET /models of the agent
-    effort: str | None  # an effort of GET /efforts; None: the default of the agent
-    allow_tools: tuple[str, ...]  # the only tools of the session, by the tool names of the agent
+    model: str  # a model ID of GET /models of the agent
+    models: tuple[str, ...]  # the models that the scanner can use: agent:model
+    agents: dict[str, PlannerAgent]
+    effort: str | None
+    allow_tools: tuple[str, ...]
     workspace: str  # the workspace of the sessions at the agent
     batch: int  # candidates in one request
     timeout_seconds: int
+
+    def choose(self, spec: str) -> PlannerSettings:
+        """The settings with another model of `models` (agent:model). Raise ConfigError for another value."""
+        agent, _, model = spec.partition(":")
+        if spec not in self.models or agent not in self.agents or not model:
+            raise ConfigError(f"planner: {spec} is not in planner.models ({', '.join(self.models)})")
+        choice = self.agents[agent]
+        return replace(self, agent=agent, model=model, effort=choice.effort, allow_tools=choice.tools)
 
 
 @dataclass(frozen=True)
@@ -150,6 +167,13 @@ def parse(raw: object) -> Settings:
                 project_folder=as_str(image.get("project_folder"), f"deployment.local_images.{name}.project_folder"),
                 deploy_folder=as_str(image.get("deploy_folder"), f"deployment.local_images.{name}.deploy_folder"),
             )
+        agents: dict[str, PlannerAgent] = {}
+        for agent_name, raw_agent in as_dict(pl.get("agents"), "planner.agents").items():
+            item = as_dict(raw_agent, f"planner.agents.{agent_name}")
+            effort = item.get("effort")
+            agents[agent_name] = PlannerAgent(
+                tools=tuple(str_list(item.get("tools", []), f"planner.agents.{agent_name}.tools")),
+                effort=as_str(effort, f"planner.agents.{agent_name}.effort") if effort is not None else None)
         hidden = tuple(str_list(trivy.get("hidden_paths", []), "trivy.hidden_paths"))
         for path in hidden:
             if not _PATH.match(path) or path == "/":
@@ -176,11 +200,9 @@ def parse(raw: object) -> Settings:
             ),
             planner=PlannerSettings(
                 url=as_str(pl.get("url"), "planner.url"),
-                agent=as_str(pl.get("agent", "claude"), "planner.agent"),
-                model=as_str(pl.get("model"), "planner.model"),
-                models=tuple(str_list(pl.get("models", [pl.get("model")]), "planner.models")),
-                effort=as_str(pl["effort"], "planner.effort") if pl.get("effort") is not None else None,
-                allow_tools=tuple(str_list(pl.get("allow_tools", []), "planner.allow_tools")),
+                agent="", model="", effort=None, allow_tools=(),
+                models=tuple(str_list(pl.get("models"), "planner.models")),
+                agents=agents,
                 workspace=as_str(pl.get("workspace", "security_scanner"), "planner.workspace"),
                 batch=as_int(pl.get("batch", 5), "planner.batch"),
                 timeout_seconds=as_int(pl.get("timeout_seconds", 1800), "planner.timeout_seconds"),
@@ -207,8 +229,8 @@ def parse(raw: object) -> Settings:
         )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
-    if settings.planner.model not in settings.planner.models:
-        raise ConfigError(f"planner.model: {settings.planner.model} is not in planner.models")
+    default = as_str(pl.get("model"), "planner.model")
+    settings = replace(settings, planner=settings.planner.choose(default))
     for path in (settings.deployment.host_clone, settings.deployment.host_home):
         if not _PATH.match(path):
             raise ConfigError(f"deployment: not a valid absolute path: {path!r}")

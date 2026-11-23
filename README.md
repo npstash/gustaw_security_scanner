@@ -91,13 +91,15 @@ The registry gives an anonymous token. The service reads only manifests and tag 
 
 ## Plan
 
-An agent of the Agent Broker makes the plan, e.g. the agent `claude`. `planner.models` lists the models that the
-scanner can use; `planner.model` is the default. `scan --model <ID>` uses another listed model for one run. Each batch of candidates is
+An agent of the Agent Broker makes the plan. `planner.models` lists the models that the scanner can use, as
+`agent:model`, e.g. `claude:sonnet` or `opencode:cloudflare/@cf/openai/gpt-oss-120b`; `planner.model` is the default.
+`planner.agents` gives the tools and the effort of each agent. `scan --model <agent:model>` uses another listed model
+for one run. Each batch of candidates is
 one session: the service creates it with the model, the effort and the tools of `planner`, sends one command, reads
 the reply, and deletes the session. The message holds the instructions and the candidates as JSON.
 [planner.py](src/security_scanner/planner.py) has the instructions.
 
-- The session has only the tools of `planner.allow_tools`, e.g. `WebSearch` and `WebFetch`: the agent can research a
+- The session has only the tools of its agent in `planner.agents`, e.g. `WebSearch` and `WebFetch`: the agent can research a
   vulnerability or a fixed version, and it cannot change a file or run a command.
 - The instructions allow searches only with CVE IDs, package names, image names and versions.
 - The service accepts an entry only if it names a candidate, and only packages of that candidate.

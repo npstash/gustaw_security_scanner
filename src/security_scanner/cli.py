@@ -59,16 +59,16 @@ def _build(settings: Settings, folders: Folders) -> tuple[Store, Pipeline]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="security_scanner")
     parser.add_argument("command", nargs="?", default="serve", choices=["serve", "scan", "check"])
-    parser.add_argument("--model", help="scan: the planner model of this run, one of planner.models")
+    parser.add_argument("--model", help="scan: the planner model of this run (agent:model), one of planner.models")
     args = parser.parse_args(argv)
     folders = Folders.from_env(environment())
     _logging("INFO", None)
     try:
         settings = load(folders)
         if args.model is not None:
-            if args.command != "scan" or args.model not in settings.planner.models:
-                raise ConfigError(f"--model works only with scan, with one of: {', '.join(settings.planner.models)}")
-            settings = replace(settings, planner=replace(settings.planner, model=args.model))
+            if args.command != "scan":
+                raise ConfigError("--model works only with scan")
+            settings = replace(settings, planner=settings.planner.choose(args.model))
         _logging(settings.log_level, folders)
         store, pipeline = _build(settings, folders)
     except (ConfigError, secrets_proxy.SecretError, dependencies.DependencyError, PostError, OSError) as exc:

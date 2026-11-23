@@ -139,6 +139,19 @@ def test_example_configuration_needs_a_digest() -> None:
     assert parse(raw).schedule == (22, 0)
     raw["schedule"] = "off"
     assert parse(raw).schedule is None
-    raw["planner"]["models"], raw["planner"]["model"] = ["sonnet", "opus"], "haiku"
-    with pytest.raises(ConfigError, match="planner.model"):
+    planner = parse(raw).planner
+    assert (planner.agent, planner.model) == ("claude", "<model>")
+    raw["planner"]["model"] = "claude:haiku"
+    with pytest.raises(ConfigError, match="planner.models"):
         parse(raw)
+
+
+def test_planner_models_choose_agent_tools_and_effort() -> None:
+    planner = settings().planner
+    assert (planner.agent, planner.model, planner.effort, planner.allow_tools) == (
+        "claude", "opus", "medium", ("WebSearch", "WebFetch"))
+    other = planner.choose("opencode:cloudflare/@cf/openai/gpt-oss-120b")
+    assert (other.agent, other.model, other.effort, other.allow_tools) == (
+        "opencode", "cloudflare/@cf/openai/gpt-oss-120b", None, ("webfetch", "websearch"))
+    with pytest.raises(ConfigError):
+        planner.choose("opencode:other")
