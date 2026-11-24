@@ -190,13 +190,12 @@ class Pipeline:
                 self.fix_posts.change(old.id, f"Resolved at {when} (not found by the scan).")
 
     def _upstream(self, targets: list[Target], findings: list[Finding]) -> dict[str, ImageUpdate]:
-        """The registry check of each registry image with fixable findings (not Nextcloud AIO)."""
+        """The registry check of each registry image with fixable findings, Nextcloud AIO included."""
         checker = UpstreamChecker(self._registry, TrivyScanner(self._runner, self._settings.trivy, self._folders))
         with_fixes = {f.target_id for f in findings if f.fixable}
         updates: dict[str, ImageUpdate] = {}
         for target in targets:
-            if (target.kind is TargetKind.IMAGE and target.digest_ref and target.id in with_fixes
-                    and not target.image_ref.startswith(self._settings.docker.aio_image_prefix)):
+            if target.kind is TargetKind.IMAGE and target.digest_ref and target.id in with_fixes:
                 updates[target.id] = checker.check(target, findings)
         return updates
 

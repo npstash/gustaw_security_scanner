@@ -53,20 +53,49 @@ def build(targets: list[Target], findings: list[Finding], settings: Settings,
             result += _local_candidates(target, fixable, settings)
         else:
             result += _registry_candidates(target, fixable, settings, updates.get(target.id))
-    if aio_targets:
-        aio_findings = [f for t in aio_targets for f in by_target[t.id]]
-        result.append(Candidate(
-            key=f"aio_update:{_hash(t.image_id for t in aio_targets)}",
-            kind=FixKind.AIO_UPDATE,
-            target_ids=tuple(t.id for t in aio_targets),
-            packages=(),
-            finding_keys=tuple(finding_key(f) for f in aio_findings),
-            risk=max_risk(*(f.risk for f in aio_findings)),
-            impact=Impact.MEDIUM,
+    return result + _aio_candidates(aio_targets, by_target, updates)
+
+
+def _aio_candidates(targets: list[Target], by_target: dict[str, list[Finding]],
+                    updates: dict[str, ImageUpdate]) -> list[Candidate]:
+    """Nextcloud AIO: its update, if the registry has a newer image of an AIO container that fixes findings.
+
+    Each finding that no newer image fixes waits for an upstream fix.
+    """
+    fixed: list[Finding] = []
+    updated: list[Target] = []
+    result: list[Candidate] = []
+    for target in targets:
+        update = updates.get(target.id)
+        fixes = update.rebuilt_fixes if update is not None and update.rebuilt else frozenset()
+        mine = [f for f in by_target[target.id] if (f.package, f.vuln_id) in fixes]
+        rest = [f for f in by_target[target.id] if (f.package, f.vuln_id) not in fixes]
+        if mine:
+            fixed += mine
+            updated.append(target)
+        if rest:
+            result.append(_waiting(target, rest, update))
+    if fixed:
+        result.insert(0, Candidate(
+            key=f"aio_update:{_hash(updates[t.id].rebuilt for t in updated)}", kind=FixKind.AIO_UPDATE,
+            target_ids=tuple(t.id for t in updated), packages=(), finding_keys=tuple(finding_key(f) for f in fixed),
+            risk=max_risk(*(f.risk for f in fixed)), impact=Impact.MEDIUM,
             reason="The Nextcloud AIO update stops and starts the Nextcloud containers.",
             default_summary="Update Nextcloud AIO with its mastercontainer",
+            facts=(f"the registry has newer images of {', '.join(t.name for t in updated)}; they fix "
+                   f"{len(fixed)} findings",),
         ))
     return result
+
+
+def _waiting(target: Target, findings: list[Finding], update: ImageUpdate | None) -> Candidate:
+    reason = f"The registry could not be read: {update.error}" if update is not None and update.error \
+        else "The registry has no image that fixes the findings yet."
+    return Candidate(
+        key=f"waiting:{target.id}:{target.image_id[-12:]}", kind=FixKind.WAITING, target_ids=(target.id,),
+        packages=(), finding_keys=tuple(finding_key(f) for f in findings), risk=max_risk(*(f.risk for f in findings)),
+        impact=Impact.LOW, reason=reason, default_summary=f"Wait for an upstream fix of {target.image_ref}",
+    )
 
 
 KernelVersion = tuple[int, ...] | None
@@ -291,11 +320,5 @@ def _registry_candidates(target: Target, fixable: list[Finding], settings: Setti
                       and update.major_tag != update.other_tag else ""),),
         ))
         return result
-    reason = f"The registry could not be read: {update.error}" if update is not None and update.error \
-        else "The registry has no image that fixes the findings yet."
-    result.append(Candidate(
-        key=f"waiting:{target.id}:{target.image_id[-12:]}", kind=FixKind.WAITING, target_ids=(target.id,),
-        packages=(), finding_keys=tuple(finding_key(f) for f in rest), risk=max_risk(*(f.risk for f in rest)),
-        impact=Impact.LOW, reason=reason, default_summary=f"Wait for an upstream fix of {target.image_ref}",
-    ))
+    result.append(_waiting(target, rest, update))
     return result

@@ -92,3 +92,4 @@
 - 20261124-08 Nestor 19b49160cb8a The service deletes posts only for Unignore, for the dry fixes before a normal run, for the summaries of earlier scans, and for the command clear
 - 20261124-09 Nestor 19b49160cb8a A local image pins its base image with a digest and its OS packages with an apt snapshot; a fix of its OS packages is a manual fix that raises the snapshot
 - 20261124-10 Nestor 19b49160cb8a There is no rebuild fix kind: a rebuild of a pinned image does not change its packages
+- 20261124-11 Nestor ebd44a51491f The registry check also covers the Nextcloud AIO images; the AIO update is proposed only if a newer AIO image fixes findings

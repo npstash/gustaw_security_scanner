@@ -52,6 +52,10 @@ def test_candidates_follow_the_impact_rules() -> None:
         "caddy": update("caddy", "caddy:2.11.9-alpine", patch="2.11.10-alpine",
                         patch_fixes=frozenset({("musl", "CVE-musl-HIGH")})),
         "noip": update("noip", "ghcr.io/n/noip:3.3.0"),
+        # Only aio1 has a newer image in the registry that fixes its finding.
+        "aio1": update("aio1", "ghcr.io/nextcloud-releases/aio-apache:latest", rebuilt="sha256:" + "3" * 64,
+                       rebuilt_fixes=frozenset({("a", "CVE-a-HIGH")})),
+        "aio2": update("aio2", "ghcr.io/nextcloud-releases/aio-redis:latest"),
     }
     cands = build(targets, findings, settings(), updates)
     by_target = {(c.target_ids[0], c.kind): c for c in cands}
@@ -79,7 +83,8 @@ def test_candidates_follow_the_impact_rules() -> None:
     assert "`cryptography` 1 → 2" in " ".join(libraries.steps) and "projects/gustaw/gustaw_agent_broker" in " ".join(
         libraries.steps)
     assert any(c.key.startswith("manual:scanner:snapshot:") for c in cands)
-    assert by_target[("aio1", FixKind.AIO_UPDATE)].target_ids == ("aio1", "aio2")
+    assert by_target[("aio1", FixKind.AIO_UPDATE)].target_ids == ("aio1",)
+    assert by_target[("aio2", FixKind.WAITING)].finding_keys == ("aio2|b|CVE-b-LOW",)
     assert not any("zlib" in c.packages for c in cands)
 
 
@@ -151,3 +156,10 @@ def test_a_kernel_older_than_the_running_one_gets_only_a_removal() -> None:
     [upgrade] = [c for c in cands if c.kind is FixKind.APT_UPGRADE]
     assert upgrade.impact is Impact.HIGH and len(upgrade.finding_keys) == 2  # the running and the newer kernel
     assert [c.kind for c in build([HOST], findings, settings(), {})] == [FixKind.APT_UPGRADE]  # unknown: no removal
+
+
+def test_nextcloud_aio_without_a_newer_image_waits() -> None:
+    targets = [image("aio1", "ghcr.io/nextcloud-releases/aio-apache:latest")]
+    cands = build(targets, [f("aio1", "a", "CRITICAL")], settings(),
+                  {"aio1": update("aio1", "ghcr.io/nextcloud-releases/aio-apache:latest")})
+    assert [c.kind for c in cands] == [FixKind.WAITING]   # the AIO panel says: the latest version

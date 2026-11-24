@@ -122,7 +122,7 @@ checked values: package names, or the Compose labels of the current containers o
 | `apt_upgrade` | `apt-get update`, then `apt-get install --only-upgrade` of the packages, on the host. `NEEDRESTART_MODE=l`: no service restarts. A kernel fix then removes the old kernels. It reports if a reboot is necessary |
 | `pull_recreate` | `docker compose pull` and `docker compose up -d --no-deps` of the services of the image, on the host. Only if the registry rebuilt the same tag, and the new image fixes findings |
 | `remove_old_kernels` | Purge the packages of each kernel version that is not running and is not the newest installed one, on the host. For findings only in kernels older than the running kernel. It installs nothing and needs no reboot |
-| `aio_update` | `/daily-backup.sh` of the Nextcloud AIO mastercontainer with `AUTOMATIC_UPDATES=1` |
+| `aio_update` | `/daily-backup.sh` of the Nextcloud AIO mastercontainer with `AUTOMATIC_UPDATES=1`. Only if the registry has a newer image of an AIO container that fixes findings; else the AIO images wait for an upstream fix |
 | `manual` | No command. The message gives the exact steps: a newer patch tag, an upgrade that needs a decision, a newer apt snapshot or new library pins of a local image, or a reboot |
 | `waiting` | No command, no message. The registry has no image that fixes the findings yet. The summary counts it |
 
@@ -145,7 +145,7 @@ checked values: package names, or the Compose labels of the current containers o
 
 ## Upstream
 
-For an image from a registry, with fixable findings:
+For an image from a registry, with fixable findings, Nextcloud AIO included:
 
 1. The digest of the same tag in the registry differs from the local one: Trivy scans the new digest. If it fixes
    findings, the fix is `pull_recreate`.
