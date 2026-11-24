@@ -4,6 +4,11 @@
 # The daily scan, HH:MM in the local time of the host, or off: no daily scan; `scan` runs one by hand.
 schedule: "22:00"
 
+# The most fixes that wait at a time: for an approval, and for a person (manual). A scan posts the most severe first.
+limits:
+  approve: 20
+  manual: 20
+
 # The Mattermost user names that can approve a fix.
 approvers:
   - <mattermost user>

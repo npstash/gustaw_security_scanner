@@ -28,12 +28,17 @@ One run does these steps:
    fix of the same kind for the same target, it is "Superseded at <time>". Else it gets ✅ and "Resolved at <time>
    (not found by the scan)". A fix of a target that this scan could not scan stays.
 8. **Summary.** Mattermost gets one line for each way to apply the fixes (automatic, approval with a service restart,
-   approval with a reboot, manual), with the number of fixes by risk. Then the counts: images that wait for an
-   upstream fix, new fixes, fixes done since the last scan, ignored fixes, and the targets that failed. A new critical fix that is
-   not automatic adds a mention of `mattermost.mention_on_critical`, by default `@all`.
+   approval with a reboot, manual), with the number of fixes by risk. Below each line except the automatic one, a list
+   gives each fix that waits: its risk, and its header as a link to its post. The list is sorted by risk, then impact.
+   The service edits the summary after the fix posts; without a site URL in Mattermost, the titles have no link. Then
+   the counts: images that wait for an upstream fix, new fixes, fixes done since the last scan, ignored fixes, the
+   fixes over the limits, and the targets that failed. A new critical fix that is not automatic adds a mention of
+   `mattermost.mention_on_critical`, by default `@all`.
 9. **Fixes.** Each new fix gets one post: `<target> — <summary>`, then its description: risk, impact, target,
    information and, for a manual fix, the steps. A fix that waits has the buttons **Approve**, or **Mark done** for a
    manual fix, and **Ignore**. A fix that still waits from an earlier scan, or that a person ignores, gets no new post.
+   `limits.approve` and `limits.manual` (default 20 each) limit the fixes that wait at a time. A scan posts the most
+   severe new fixes until the limit. The other new fixes get no post and no row; a later scan posts them.
 10. **Automatic fixes.** The service runs the low-impact fixes after their posts.
 
 ## Posts of a fix

@@ -95,7 +95,7 @@ class Pipeline:
             log.warning("planner: %s", note)
         for change in agent_changes(plan):
             log.info("agent: %s", change)
-        actions = self._actions(run_id, plan, targets, dry)
+        actions = self._limit(self._actions(run_id, plan, targets, dry), still_open, summary)
         for action in [*actions, *still_open]:
             summary.add(action)
         new = [a for a in actions if not self._store.seen_before(a.key, run_id, dry)]
@@ -112,6 +112,8 @@ class Pipeline:
         order = (ActionStatus.AUTO, ActionStatus.AWAITING, ActionStatus.MANUAL)
         for action in sorted(by_severity(actions), key=lambda a: order.index(a.status)):
             self.fix_posts.publish(action)
+        if summary_post:
+            self._link_summary(summary_post, summary)
         for action in actions:
             if action.status is ActionStatus.AUTO:
                 self._run_fix(action, (ActionStatus.AUTO,))
@@ -119,6 +121,19 @@ class Pipeline:
         self._store.finish_run(run_id, status, f"{len(findings)} findings, {len(actions)} actions")
         log.info("run %s %s: %d findings, %d actions", run_id, status, len(findings), len(actions))
         return run_id
+
+    def _link_summary(self, post_id: str, summary: Summary) -> None:
+        """Edit the summary: each listed fix links to its post. Without a site URL, the summary stays."""
+        links: dict[str, str] = {}
+        for listed in summary.items.values():
+            for action in listed:
+                current = self._store.get(action.id)
+                if current is not None and current.post_id:
+                    link = self.fix_posts.permalink(current.post_id)
+                    if link:
+                        links[action.id] = link
+        if links:
+            self.fix_posts.update(post_id, summary_message(summary, links))
 
     def _close(self, run_id: str, kept: set[str], scanned: set[str], found: set[tuple[FixKind, str]],
                dry: bool) -> None:
@@ -203,9 +218,27 @@ class Pipeline:
                 target_name=target_name([by_id[t] for t in fix.candidate.target_ids if t in by_id]),
                 target_text="; ".join(_names(by_id[t]) if t in by_id else t for t in fix.candidate.target_ids),
             )
-            self._store.add_action(action)
             actions.append(action)
         return actions
+
+    def _limit(self, actions: list[FixAction], still_open: list[FixAction], summary: Summary) -> list[FixAction]:
+        """Keep the new fixes within the limits of waiting fixes, the most severe first. Count the others."""
+        limits = self._settings.limits
+        kinds = {ActionStatus.AWAITING: ("approve", limits.approve), ActionStatus.MANUAL: ("manual", limits.manual)}
+        waiting = {status: sum(1 for a in still_open if a.status is status) for status in kinds}
+        kept: list[FixAction] = []
+        for action in by_severity(actions):
+            if action.status in kinds:
+                name, limit = kinds[action.status]
+                summary.limits[name] = limit
+                if waiting[action.status] >= limit:
+                    summary.not_posted[name] = summary.not_posted.get(name, 0) + 1
+                    continue
+                waiting[action.status] += 1
+            kept.append(action)
+        for action in kept:
+            self._store.add_action(action)
+        return kept
 
     def _run_fix(self, action: FixAction, old: tuple[ActionStatus, ...]) -> None:
         """Run a fix: the states Queued (for an automatic fix), Started with the commands, and Done or Failed."""

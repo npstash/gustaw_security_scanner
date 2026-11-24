@@ -82,3 +82,6 @@
 - 20261123-33 Nestor a69cb3eae612 The configuration has no setting for a dry run; only scan --dry-run makes a dry run
 - 20261123-34 Nestor 59d6c7059643 A kernel fix upgrades the kernel meta packages of the flavour, not the packages of one kernel version
 - 20261123-35 Nestor 59d6c7059643 A kernel fix purges the packages of each kernel version that is not running and is not the newest installed one; it purges no other package
+- 20261124-01 Nestor 6814d3c7cd98 limits.approve and limits.manual, 20 each by default, limit the fixes that wait at a time; a scan posts the most severe new fixes first, and the others wait for a later scan without a post
+- 20261124-02 Nestor 6814d3c7cd98 The summary lists each fix that waits for an approval or a person, with its risk and its header as a link to its post
+- 20261124-03 Opus-5.5 6814d3c7cd98 The service posts the summary first and edits it with the links after the fix posts; without a site URL the summary has no links

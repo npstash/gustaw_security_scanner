@@ -126,6 +126,12 @@ class ExposureSettings:
 
 
 @dataclass(frozen=True)
+class LimitSettings:
+    approve: int  # the most fixes that wait for an approval at a time
+    manual: int  # the most manual fixes that wait for a person at a time
+
+
+@dataclass(frozen=True)
 class Settings:
     schedule: tuple[int, int] | None  # hour, minute in the local time of the host; None: no daily scan
     dry_run: bool  # only from scan --dry-run: the run makes dry fixes, which run no command
@@ -140,6 +146,7 @@ class Settings:
     deployment: DeploymentSettings
     exposure: ExposureSettings
     credentials: dict[str, object]
+    limits: LimitSettings = LimitSettings(approve=20, manual=20)
 
 
 _TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -195,6 +202,11 @@ def parse(raw: object) -> Settings:
         for path in hidden:
             if not _PATH.match(path) or path == "/":
                 raise ConfigError(f"trivy.hidden_paths: not a valid absolute path: {path!r}")
+        raw_limits = as_dict(root.get("limits", {}), "limits")
+        limits = LimitSettings(approve=as_int(raw_limits.get("approve", 20), "limits.approve"),
+                               manual=as_int(raw_limits.get("manual", 20), "limits.manual"))
+        if limits.approve < 1 or limits.manual < 1:
+            raise ConfigError("limits: give at least 1")
         for removed in ("apply_fixes", "dry_run"):
             if removed in root:
                 raise ConfigError(f"{removed}: not a setting any more; a dry run is only scan --dry-run")
@@ -249,6 +261,7 @@ def parse(raw: object) -> Settings:
                 caddyfile=as_str(exposure.get("caddyfile", "/etc/caddy/Caddyfile"), "exposure.caddyfile"),
             ),
             credentials=as_dict(root.get("credentials"), "credentials"),
+            limits=limits,
         )
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc

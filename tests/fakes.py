@@ -78,6 +78,9 @@ class FakePoster(Poster):
         self.deleted.append(post_id)
         self.log.append(("delete", post_id))
 
+    def permalink(self, post_id: str) -> str:
+        return f"https://mm.example/home-ops/pl/{post_id}"
+
     @property
     def replies(self) -> dict[str, list[str]]:
         """Root post ID -> the texts of its replies, in order."""

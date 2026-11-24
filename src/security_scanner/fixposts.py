@@ -29,11 +29,14 @@ class FixPosts:
             log.error("post: %s", exc)
             return ""
 
-    def _update(self, post_id: str, payload: dict[str, object]) -> None:
+    def update(self, post_id: str, payload: dict[str, object]) -> None:
         try:
             self._poster.update(post_id, payload)
         except PostError as exc:
             log.error("post: %s", exc)
+
+    def permalink(self, post_id: str) -> str:
+        return self._poster.permalink(post_id)
 
     def delete(self, post_id: str) -> None:
         try:
@@ -74,4 +77,4 @@ class FixPosts:
     def _refresh(self, action_id: str) -> None:
         action = self._store.get(action_id)
         if action is not None and action.post_id:
-            self._update(action.post_id, fix_message(action, self._callback_url))
+            self.update(action.post_id, fix_message(action, self._callback_url))

@@ -44,6 +44,10 @@ class Poster(ABC):
     def delete(self, post_id: str) -> None:
         """Delete a post. A root post takes its replies with it. Raise PostError."""
 
+    @abstractmethod
+    def permalink(self, post_id: str) -> str:
+        """The link to a post for the users, or "" if the server has no site URL."""
+
 
 class ApiPoster(Poster):
     """Posts as the bot through the REST API of Mattermost: it can change and delete its posts.
@@ -56,6 +60,7 @@ class ApiPoster(Poster):
         self._token = token
         self._channel = channel
         self._channel_id = ""
+        self._site_url: str | None = None
 
     def _call(self, method: str, path: str, body: object | None = None) -> object:
         data = json.dumps(body).encode() if body is not None else None
@@ -114,6 +119,20 @@ class ApiPoster(Poster):
 
     def delete(self, post_id: str) -> None:
         self._call("DELETE", f"/api/v4/posts/{urllib.parse.quote(post_id)}")
+
+    def permalink(self, post_id: str) -> str:
+        if self._site_url is None:
+            try:
+                found = self._call("GET", "/api/v4/config/client?format=old")
+            except PostError as exc:
+                log.warning("no site URL: %s", exc)
+                found = None
+            site = found.get("SiteURL") if isinstance(found, dict) else None
+            self._site_url = site.rstrip("/") if isinstance(site, str) else ""
+        if not self._site_url:
+            return ""
+        team = self._channel.partition(":")[0]
+        return f"{self._site_url}/{urllib.parse.quote(team)}/pl/{urllib.parse.quote(post_id)}"
 
     def delete_own_posts(self) -> int:
         """Delete each post of the bot in the channel: the root posts first, then the other replies. Give the number."""
@@ -175,9 +194,15 @@ class Summary:
     scanned: int = 0
     failed: list[str] = field(default_factory=list)  # the names of the targets that this run could not scan
     mention: str = ""  # a user or a group to mention, e.g. all; empty: no mention
+    items: dict[str, list[FixAction]] = field(default_factory=dict)  # row -> the fixes that wait, for the lists
+    not_posted: dict[str, int] = field(default_factory=dict)  # approve or manual -> the fixes over the limit
+    limits: dict[str, int] = field(default_factory=dict)  # approve or manual -> the limit
 
     def add(self, action: FixAction) -> None:
-        self.counts.setdefault(row_of(action), Counter())[action.risk] += 1
+        row = row_of(action)
+        self.counts.setdefault(row, Counter())[action.risk] += 1
+        if row != ROW_AUTO:
+            self.items.setdefault(row, []).append(action)
 
     @property
     def total(self) -> int:
@@ -207,13 +232,26 @@ def by_severity(actions: list[FixAction]) -> list[FixAction]:
     return sorted(actions, key=lambda a: (ORDER[a.risk], IMPACT_ORDER[a.impact], a.target_name, a.summary))
 
 
-def summary_message(summary: Summary) -> dict[str, object]:
+def _link_text(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+
+
+def summary_item(action: FixAction, link: str) -> str:
+    """One fix of a list: the risk, and the header as a link to its post."""
+    title = header(action)
+    return f"- {risk_text(action.risk)} " + (f"[{_link_text(title)}]({link})" if link else title)
+
+
+def summary_message(summary: Summary, links: dict[str, str] | None = None) -> dict[str, object]:
+    """The summary. ``links``: the post link of each fix (action ID -> URL); a fix without a link has a plain title."""
+    links = links or {}
     title = f"#### Security scan {scan_label(summary.run_id)} — {summary.total} fixes available"
     lines = [title + (" (dry run)" if summary.dry_run else ""), ""]
     for row in ROWS:
         counts = summary.counts.get(row, Counter())
         if sum(counts.values()):
             lines.append(f"{row}: " + ", ".join(f"{RISK_ICON[r]} {counts[r]} {r.value}" for r in RISKS if counts[r]))
+            lines += [summary_item(a, links.get(a.id, "")) for a in by_severity(summary.items.get(row, []))]
     if not summary.total:
         lines.append("No fix is available.")
     lines.append("")
@@ -221,6 +259,10 @@ def summary_message(summary: Summary) -> dict[str, object]:
                  f"{summary.new} · Done since the last scan: {summary.done_since} · Ignored: {summary.ignored}")
     lines.append(f"Scanned {summary.scanned} targets, {len(summary.failed)} failed."
                  + (" **Dry run:** no fix changes the system." if summary.dry_run else ""))
+    over = [f"{count} {kind}" for kind, count in summary.not_posted.items() if count]
+    if over:
+        limits = ", ".join(f"{kind} {summary.limits.get(kind, 0)}" for kind, count in summary.not_posted.items() if count)
+        lines.append(f"Not posted (limit {limits}): " + ", ".join(over) + ". A later scan posts them.")
     lines += [f"- Scan failed: {name}" for name in summary.failed]
     if summary.mention:
         lines += ["", f"@{summary.mention}: a new critical fix needs you."]

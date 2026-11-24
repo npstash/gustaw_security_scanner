@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from fakes import FakeAsker, FakePoster, FakeRegistry, FakeRunner, container, docker_inventory, settings, trivy_report
 
 from security_scanner.approvals import Approvals
-from security_scanner.config import Folders
+from security_scanner.config import Folders, LimitSettings
 from security_scanner.executor import Executor
 from security_scanner.lock import HostLock
 from security_scanner.mattermost import scan_label
@@ -279,3 +280,28 @@ def test_a_dry_run_does_not_touch_the_normal_fixes(tmp_path: Path) -> None:
     assert any(call[-4:] == ["up", "-d", "--no-deps", "ollama"] for call in dry_runner.calls)
     ended = store.get(pull.id)
     assert ended is not None and ended.status is ActionStatus.DONE and not ended.dry
+
+
+def test_the_summary_lists_the_waiting_fixes_with_a_link_to_each_post(tmp_path: Path) -> None:
+    pipeline, store, poster, _ = make(tmp_path)
+    pipeline.run()
+    summary = str(poster.channel["p1"]["text"])            # the summary is edited after the fix posts
+    for fix in store.by_status(ActionStatus.AWAITING):
+        title = f"\\[dry run\\] {fix.target_name} — {fix.summary}"
+        assert f"- {'🟠'} high [{title}](https://mm.example/home-ops/pl/{fix.post_id})" in summary
+    lines = summary.split("\n")
+    assert lines[lines.index(next(x for x in lines if x.startswith("Approve (reboot needed)"))) + 1].startswith("- 🟠 high [")
+    assert "Automatic (runs now): 🔴 1 critical\n" in summary and "openssl" not in summary  # no list of automatic fixes
+
+
+def test_the_limit_keeps_the_most_severe_new_fixes(tmp_path: Path) -> None:
+    pipeline, store, poster, runner = make(tmp_path)
+    pipeline._settings = replace(pipeline._settings, limits=LimitSettings(approve=1, manual=1))
+    pipeline.run()
+    waiting = store.by_status(ActionStatus.AWAITING)
+    assert [a.kind for a in waiting] == [FixKind.APT_UPGRADE]  # the kernel fix (impact high) before ollama
+    summary = str(poster.messages[0]["text"])
+    assert "Not posted (limit approve 1): 1 approve. A later scan posts them." in summary
+    click(store, poster, pipeline, "ignore", waiting[0].id)
+    pipeline.run()                                         # room again: the scan posts the other fix
+    assert [a.kind for a in store.by_status(ActionStatus.AWAITING)] == [FixKind.PULL_RECREATE]
