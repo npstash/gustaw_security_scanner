@@ -33,7 +33,8 @@ One run does these steps:
    The service edits the summary after the fix posts; without a site URL in Mattermost, the titles have no link. Then
    the counts: images that wait for an upstream fix, new fixes, fixes done since the last scan, ignored fixes, the
    fixes over the limits, and the targets that failed. A new critical fix that is not automatic adds a mention of
-   `mattermost.mention_on_critical`, by default `@all`.
+   `mattermost.mention_on_critical`, by default `@all`. The new summary replaces the summaries of the earlier scans of
+   the same type (normal or dry): the service deletes them.
 9. **Fixes.** Each new fix gets one post: `<target> — <summary>`, then its description: risk, impact, target,
    information and, for a manual fix, the steps. A fix that waits has the buttons **Approve**, or **Mark done** for a
    manual fix, and **Ignore**. A fix that still waits from an earlier scan, or that a person ignores, gets no new post.
@@ -89,7 +90,8 @@ database.
 Risk and impact have a colour mark, because Mattermost cannot colour words. Risk: 🔴 critical, 🟠 high, 🟢 low.
 Impact: 🔴 high, 🟠 medium, 🟢 low. A time is the local time of the host, with the zone.
 
-The service runs a scan each day at `schedule`; `schedule: off` turns the daily scan off. `python -m security_scanner scan`
+The service runs a scan each day at `schedule`. The default `schedule: off` has no daily scan; the deployment project of
+a host sets the time. `python -m security_scanner scan`
 runs one scan now. `scan --dry-run` runs one dry run (see "Dry run").
 
 ## Risk and impact
@@ -120,14 +122,16 @@ checked values: package names, or the Compose labels of the current containers o
 | `apt_upgrade` | `apt-get update`, then `apt-get install --only-upgrade` of the packages, on the host. `NEEDRESTART_MODE=l`: no service restarts. A kernel fix then removes the old kernels. It reports if a reboot is necessary |
 | `pull_recreate` | `docker compose pull` and `docker compose up -d --no-deps` of the services of the image, on the host. Only if the registry rebuilt the same tag, and the new image fixes findings |
 | `remove_old_kernels` | Purge the packages of each kernel version that is not running and is not the newest installed one, on the host. For findings only in kernels older than the running kernel. It installs nothing and needs no reboot |
-| `rebuild` | `deploy.sh --pull` of the deployment project, on the host, as the user of the service: a local image with a new base image. Not for the image of this service |
 | `aio_update` | `/daily-backup.sh` of the Nextcloud AIO mastercontainer with `AUTOMATIC_UPDATES=1` |
-| `manual` | No command. The message gives the exact steps: a newer patch tag, an upgrade that needs a decision, new library pins of a local image, or a reboot |
+| `manual` | No command. The message gives the exact steps: a newer patch tag, an upgrade that needs a decision, a newer apt snapshot or new library pins of a local image, or a reboot |
 | `waiting` | No command, no message. The registry has no image that fixes the findings yet. The summary counts it |
 
 - The host commands run in a short-lived privileged container of this image, with `nsenter` into the namespaces
   of the host.
 - A dry fix runs no command (see "Dry run").
+- A local image pins its base image with a digest and its OS packages with an apt snapshot in its `Dockerfile`. For
+  fixed OS packages, its fix is manual: set `APT_SNAPSHOT` to the time of the scan, commit, and deploy.
+  `deployment.local_images.<image>.dockerfile` gives the path of the `Dockerfile` in the project.
 - A package of one kernel version, e.g. `linux-headers-7.0.0-43-generic`, never gets a newer version. A kernel fix
   upgrades the kernel meta packages of its flavour instead: `linux-generic`, `linux-image-generic`,
   `linux-headers-generic` and `linux-tools-generic`.

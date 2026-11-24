@@ -115,7 +115,7 @@ def settings(dry: bool = True) -> Settings:
                        "callback_url": "http://security_scanner:8080/mattermost/action"},
         "trivy": {"image": DIGEST, "hidden_paths": ["/home", "/var/lib/docker"]},
         "deployment": {"workspace_folder": "projects/deployment_h", "host_clone": "/home/u/repos/deployment_h",
-                       "host_home": "/home/u", "host_name": "h",
+                       "host_name": "h",
                        "local_images": {"agent_broker": {"project_folder": "projects/gustaw/gustaw_agent_broker",
                                                          "deploy_folder": "gustaw_agent_broker"},
                                         "security_scanner": {"project_folder": "projects/gustaw/gustaw_security_scanner",

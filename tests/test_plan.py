@@ -71,11 +71,14 @@ def test_candidates_follow_the_impact_rules() -> None:
     upgrade = by_target[("mm", FixKind.MANUAL)]
     assert upgrade.steps[0].startswith("Decide first") and "11.11.4" in upgrade.steps[1]
     assert by_target[("noip", FixKind.WAITING)].risk is Risk.CRITICAL
-    assert by_target[("broker", FixKind.REBUILD)].impact is Impact.MEDIUM
+    snapshot = [c for c in cands if c.key.startswith("manual:broker:snapshot:")][0]
+    assert snapshot.impact is Impact.HIGH and snapshot.default_summary.startswith("Raise the apt snapshot of ")
+    assert "`projects/gustaw/gustaw_agent_broker/Dockerfile`: set `ARG APT_SNAPSHOT=`" in snapshot.steps[0]
+    assert "--pull" not in " ".join(snapshot.steps)
     libraries = by_target[("broker", FixKind.MANUAL)]
     assert "`cryptography` 1 → 2" in " ".join(libraries.steps) and "projects/gustaw/gustaw_agent_broker" in " ".join(
         libraries.steps)
-    assert ("scanner", FixKind.REBUILD) not in by_target and ("scanner", FixKind.MANUAL) in by_target
+    assert any(c.key.startswith("manual:scanner:snapshot:") for c in cands)
     assert by_target[("aio1", FixKind.AIO_UPDATE)].target_ids == ("aio1", "aio2")
     assert not any("zlib" in c.packages for c in cands)
 

@@ -10,27 +10,93 @@ import hmac
 import json
 import logging
 import threading
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .jsonutil import as_dict, as_str
 from .fixposts import FixPosts
 from .mattermost import stamp
-from .models import ActionStatus, FixKind
+from .models import ActionStatus, FixAction, FixKind
 from .store import Store
 
 log = logging.getLogger(__name__)
 
 PATH = "/mattermost/action"
 MAX_BODY = 64 * 1024
+
+
+class Operation(ABC):
+    """The operation of one button. ``apply`` changes the store; ``show`` changes the posts after the reply."""
+
+    @abstractmethod
+    def apply(self, store: Store, action: FixAction, user: str) -> bool:
+        """Change the status. False if the fix is not in a state for this operation."""
+
+    @abstractmethod
+    def show(self, posts: FixPosts, action: FixAction, user: str, when: str) -> None:
+        """Show the change on the post of the fix. ``action`` is the fix before the change."""
+
+    @abstractmethod
+    def reply(self) -> str:
+        """The short reply to the user who clicked."""
+
+    wakes_worker = False  # true: the worker can start the fix
+
+
+class Transition(Operation):
+    """A change from one of the statuses ``before`` to ``after``, with a status line."""
+
+    def __init__(self, before: tuple[ActionStatus, ...], after: ActionStatus, line: str,
+                 approval: bool = False) -> None:
+        self._before = before
+        self._after = after
+        self._line = line
+        self._approval = approval
+
+    def apply(self, store: Store, action: FixAction, user: str) -> bool:
+        return store.transition(action.id, self._before, self._after, approved_by=user)
+
+    def show(self, posts: FixPosts, action: FixAction, user: str, when: str) -> None:
+        posts.change(action.id, self._line.format(when=when, user=user), approval=self._approval)
+
+    def reply(self) -> str:
+        return f"{self._after.value.capitalize()}."
+
+
+class Approve(Transition):
+    """The approval: the approval line, then Queued. The worker can start the fix."""
+
+    wakes_worker = True
+
+    def __init__(self) -> None:
+        super().__init__((ActionStatus.AWAITING,), ActionStatus.APPROVED, "Approved at {when} by {user}.", True)
+
+    def show(self, posts: FixPosts, action: FixAction, user: str, when: str) -> None:
+        super().show(posts, action, user, when)
+        posts.change(action.id, f"Queued at {when}.")
+
+
+class Unignore(Operation):
+    """Put an ignored fix back into its first state, with its description and its buttons."""
+
+    def apply(self, store: Store, action: FixAction, user: str) -> bool:
+        first = ActionStatus.MANUAL if action.kind is FixKind.MANUAL else ActionStatus.AWAITING
+        return store.reset(action.id, ActionStatus.IGNORED, first)
+
+    def show(self, posts: FixPosts, action: FixAction, user: str, when: str) -> None:
+        posts.reopened(action.id, action.description_post_id)
+
+    def reply(self) -> str:
+        return "Unignored."
+
+
 OPEN = (ActionStatus.AWAITING, ActionStatus.MANUAL)
-# The button -> the statuses before, the status after, and the status line. Unignore puts the fix back into its
-# first state: it has no status line.
-OPS: dict[str, tuple[tuple[ActionStatus, ...], ActionStatus | None, str]] = {
-    "approve": ((ActionStatus.AWAITING,), ActionStatus.APPROVED, "Approved at {when} by {user}."),
-    "mark_done": ((ActionStatus.MANUAL,), ActionStatus.DONE, "Marked done at {when} by {user}."),
-    "ignore": (OPEN, ActionStatus.IGNORED, "Marked to ignore at {when} by {user}."),
-    "unignore": ((ActionStatus.IGNORED,), None, ""),
+OPERATIONS: dict[str, Operation] = {
+    "approve": Approve(),
+    "mark_done": Transition((ActionStatus.MANUAL,), ActionStatus.DONE, "Marked done at {when} by {user}."),
+    "ignore": Transition(OPEN, ActionStatus.IGNORED, "Marked to ignore at {when} by {user}."),
+    "unignore": Unignore(),
 }
 
 
@@ -51,12 +117,13 @@ class Approvals:
             request = as_dict(json.loads(body), "request")
             user = as_str(request.get("user_name", ""), "user_name")
             context = as_dict(request.get("context"), "context")
-            op = as_str(context.get("op"), "op")
+            name = as_str(context.get("op"), "op")
             action_id = as_str(context.get("action_id"), "action_id")
             token = as_str(context.get("token"), "token")
         except (ValueError, json.JSONDecodeError):
             return 400, {"ephemeral_text": "The request is not valid."}
-        if op not in OPS:
+        operation = OPERATIONS.get(name)
+        if operation is None:
             return 400, {"ephemeral_text": "Unknown operation."}
         if user not in self._approvers:
             log.warning("click refused: %r is not an approver", user)
@@ -65,38 +132,27 @@ class Approvals:
         if action is None or not action.token or not hmac.compare_digest(action.token, token):
             log.warning("click refused: a token does not match (action %s)", action_id[:40])
             return 403, {"ephemeral_text": "The request is not valid."}
-        old, new, _ = OPS[op]
         self._order.acquire()  # _changed releases it
         try:
-            if new is None:
-                first = ActionStatus.MANUAL if action.kind is FixKind.MANUAL else ActionStatus.AWAITING
-                changed = self._store.reset(action_id, ActionStatus.IGNORED, first)
-            else:
-                changed = self._store.transition(action_id, old, new, approved_by=user)
+            changed = operation.apply(self._store, action, user)
         except BaseException:
             self._order.release()
             raise
         if not changed:
             self._order.release()
             return 200, {"ephemeral_text": f"Not changed: the fix is {action.status.value}."}
-        log.info("%s: %s by %s", op, action_id, user)
+        log.info("%s: %s by %s", name, action_id, user)
         when = stamp()
-        description_post_id = action.description_post_id
-        self._later(lambda: self._changed(action_id, op, user, when, description_post_id))
-        return 200, {"ephemeral_text": f"{new.value.capitalize()}." if new is not None else "Unignored."}
+        self._later(lambda: self._changed(operation, action, user, when))
+        return 200, {"ephemeral_text": operation.reply()}
 
-    def _changed(self, action_id: str, op: str, user: str, when: str, description_post_id: str) -> None:
-        """The state changes of the click on the post of the fix. Then the worker can start."""
+    def _changed(self, operation: Operation, action: FixAction, user: str, when: str) -> None:
+        """Show the change on the post of the fix. Then the worker can start."""
         try:
-            if op == "unignore":
-                self._posts.reopened(action_id, description_post_id)
-                return
-            self._posts.change(action_id, OPS[op][2].format(when=when, user=user), approval=op == "approve")
-            if op == "approve":
-                self._posts.change(action_id, f"Queued at {when}.")
+            operation.show(self._posts, action, user, when)
         finally:
             self._order.release()
-        if op == "approve":
+        if operation.wakes_worker:
             self._wake()
 
 

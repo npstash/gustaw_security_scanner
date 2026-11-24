@@ -135,6 +135,13 @@ class Store:
             self._db.execute("UPDATE runs SET finished = ?, status = ?, summary = ? WHERE id = ?",
                              (now(), status, summary, run_id))
 
+    def summary_posts(self, dry: bool, other_than: str) -> list[tuple[str, str]]:
+        """The summary posts of the other runs of the same type: (run ID, post ID)."""
+        with self._lock:
+            rows = self._db.execute("SELECT id, post_id FROM runs WHERE dry = ? AND id != ? AND post_id != ''",
+                                    (int(dry), other_than)).fetchall()
+        return [(str(row[0]), str(row[1])) for row in rows]
+
     def dry_posts(self) -> list[str]:
         """The root posts of the dry fixes and the summaries of the dry runs."""
         with self._lock:
@@ -210,7 +217,8 @@ class Store:
         with self._lock:
             cursor = self._db.execute(
                 "UPDATE actions SET status = ?, updated = ?, approved_by = '', approved_at = '', status_line = '',"
-                " approved_line = '', description_post_id = '' WHERE id = ? AND status = ?", (first.value, now(), action_id, old.value))
+                " approved_line = '', description_post_id = '' WHERE id = ? AND status = ?",
+                (first.value, now(), action_id, old.value))
             return cursor.rowcount == 1
 
 

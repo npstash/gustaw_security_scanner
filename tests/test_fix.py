@@ -197,13 +197,14 @@ def test_next_run_is_today_or_tomorrow() -> None:
 def test_example_configuration_needs_a_digest() -> None:
     raw = yaml.safe_load((PROJECT / "config" / "config.example.yaml").read_text())
     raw["deployment"]["host_clone"] = "/home/u/repos/deployment_h"
-    raw["deployment"]["host_home"] = "/home/u"
     with pytest.raises(ConfigError, match="digest"):
         parse(raw)
     raw["trivy"]["image"] = "aquasec/trivy:0.76.2@sha256:" + "b" * 64
-    assert parse(raw).schedule == (22, 0)
-    raw["schedule"] = "off"
     assert parse(raw).schedule is None
+    raw["schedule"] = "22:00"
+    assert parse(raw).schedule == (22, 0)
+    del raw["schedule"]
+    assert parse(raw).schedule is None                     # the deployment sets the time
     planner = parse(raw).planner
     assert (planner.agent, planner.model) == ("claude", "<model>")
     raw["planner"]["model"] = "claude:haiku"
@@ -226,7 +227,6 @@ def test_a_dry_run_is_not_a_setting() -> None:
     raw = yaml.safe_load((PROJECT / "config" / "config.example.yaml").read_text())
     raw["trivy"]["image"] = "aquasec/trivy:0.76.2@sha256:" + "b" * 64
     raw["deployment"]["host_clone"] = "/home/u/repos/deployment_h"
-    raw["deployment"]["host_home"] = "/home/u"
     assert parse(raw).dry_run is False
     for removed in ("dry_run", "apply_fixes"):
         with pytest.raises(ConfigError, match="only scan --dry-run"):

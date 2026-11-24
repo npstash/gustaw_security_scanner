@@ -217,6 +217,40 @@ DONE_MARK = "✅ "
 FAILED_MARK = "❗ "
 DRY_MARK = "[dry run] "
 SUPERSEDED_COLOR = "#8e8e8e"
+
+
+@dataclass(frozen=True)
+class Button:
+    label: str
+    op: str  # the operation of the approval listener
+    style: str = "default"
+
+
+APPROVE = Button("Approve", "approve", "primary")
+MARK_DONE = Button("Mark done", "mark_done")
+IGNORE = Button("Ignore", "ignore")
+UNIGNORE = Button("Unignore", "unignore")
+
+
+@dataclass(frozen=True)
+class StateView:
+    """How the root post shows a state: the mark before the header, the colour, and the buttons."""
+
+    mark: str = ""
+    color: str = ""  # empty: the colour of the risk
+    buttons: tuple[Button, ...] = ()
+
+
+STATE_VIEWS: dict[ActionStatus, StateView] = {
+    ActionStatus.AWAITING: StateView(buttons=(APPROVE, IGNORE)),
+    ActionStatus.MANUAL: StateView(buttons=(MARK_DONE, IGNORE)),
+    ActionStatus.IGNORED: StateView(mark=DONE_MARK, buttons=(UNIGNORE,)),
+    ActionStatus.DONE: StateView(mark=DONE_MARK),
+    ActionStatus.RESOLVED: StateView(mark=DONE_MARK),
+    ActionStatus.FAILED: StateView(mark=FAILED_MARK),
+    ActionStatus.SUPERSEDED: StateView(color=SUPERSEDED_COLOR),
+}
+NO_VIEW = StateView()
 OUTPUT_LIMIT = 3500
 
 
@@ -261,7 +295,8 @@ def summary_message(summary: Summary, links: dict[str, str] | None = None) -> di
                  + (" **Dry run:** no fix changes the system." if summary.dry_run else ""))
     over = [f"{count} {kind}" for kind, count in summary.not_posted.items() if count]
     if over:
-        limits = ", ".join(f"{kind} {summary.limits.get(kind, 0)}" for kind, count in summary.not_posted.items() if count)
+        limits = ", ".join(f"{kind} {summary.limits.get(kind, 0)}"
+                           for kind, count in summary.not_posted.items() if count)
         lines.append(f"Not posted (limit {limits}): " + ", ".join(over) + ". A later scan posts them.")
     lines += [f"- Scan failed: {name}" for name in summary.failed]
     if summary.mention:
@@ -269,19 +304,14 @@ def summary_message(summary: Summary, links: dict[str, str] | None = None) -> di
     return {"text": "\n".join(lines)}
 
 
-def button(label: str, callback_url: str, context: dict[str, object], style: str) -> dict[str, object]:
-    return {"id": "".join(ch for ch in label.lower() if ch.isalnum()), "name": label, "type": "button",
-            "style": style, "integration": {"url": callback_url, "context": context}}
+def button(item: Button, callback_url: str, context: dict[str, object]) -> dict[str, object]:
+    return {"id": "".join(ch for ch in item.label.lower() if ch.isalnum()), "name": item.label, "type": "button",
+            "style": item.style, "integration": {"url": callback_url, "context": {"op": item.op, **context}}}
 
 
 def header(action: FixAction) -> str:
     """The name of the target first, e.g. "agent_broker — Rebuild the image …". A mark shows the end state."""
-    if action.status in (ActionStatus.DONE, ActionStatus.IGNORED, ActionStatus.RESOLVED):
-        mark = DONE_MARK
-    elif action.status is ActionStatus.FAILED:
-        mark = FAILED_MARK
-    else:
-        mark = ""
+    mark = STATE_VIEWS.get(action.status, NO_VIEW).mark
     return f"{mark}{DRY_MARK if action.dry else ''}{action.target_name or '-'} — {action.summary}"
 
 
@@ -312,17 +342,12 @@ def fix_message(action: FixAction, callback_url: str = "") -> dict[str, object]:
     lines = [f"**{line}**" for line in (action.approved_line, action.status_line) if line]
     if action.status in FIRST_STATES:
         lines.append(description(action))
-    color = SUPERSEDED_COLOR if action.status is ActionStatus.SUPERSEDED else RISK_COLOR[action.risk]
-    attachment: dict[str, object] = {"fallback": header(action), "color": color, "title": header(action),
-                                     "text": "\n".join(lines)}
+    view = STATE_VIEWS.get(action.status, NO_VIEW)
+    attachment: dict[str, object] = {"fallback": header(action), "color": view.color or RISK_COLOR[action.risk],
+                                     "title": header(action), "text": "\n".join(lines)}
     context: dict[str, object] = {"action_id": action.id, "token": action.token}
-    ignore = button("Ignore", callback_url, {"op": "ignore", **context}, "default")
-    if action.status is ActionStatus.AWAITING:
-        attachment["actions"] = [button("Approve", callback_url, {"op": "approve", **context}, "primary"), ignore]
-    elif action.status is ActionStatus.MANUAL:
-        attachment["actions"] = [button("Mark done", callback_url, {"op": "mark_done", **context}, "default"), ignore]
-    elif action.status is ActionStatus.IGNORED:
-        attachment["actions"] = [button("Unignore", callback_url, {"op": "unignore", **context}, "default")]
+    if view.buttons:
+        attachment["actions"] = [button(item, callback_url, context) for item in view.buttons]
     return {"text": "", "attachments": [attachment]}
 
 

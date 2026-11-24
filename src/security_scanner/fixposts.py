@@ -1,8 +1,9 @@
 """The root post and the thread of each fix.
 
 The root post shows the header, the approval line, one status line with the last other state change, and the
-description while the fix is in a first state. The thread has only these replies: the description when the fix leaves its first state, the
-commands when it starts, and the output when it ends. A refused post goes to the log; the state does not change.
+description while the fix is in a first state. The thread has only these replies: the description when the fix
+leaves its first state, the commands when it starts, and the output when it ends. A refused post goes to the log;
+the state does not change.
 """
 from __future__ import annotations
 

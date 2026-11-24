@@ -54,7 +54,7 @@ def _build(settings: Settings, folders: Folders) -> tuple[Store, Pipeline, ApiPo
     pipeline = Pipeline(runner, settings, folders, store, poster,
                         Planner(BrokerAsker(settings.planner, secrets.get_secret("broker_username"),
                                             secrets.get_secret("broker_password")), settings.planner.batch),
-                        Executor(runner, settings.docker, settings.deployment),
+                        Executor(runner, settings.docker),
                         HostLock(folders.data / "host.lock"), HttpRegistry())
     return store, pipeline, poster
 

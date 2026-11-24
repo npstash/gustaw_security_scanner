@@ -9,6 +9,7 @@ import shutil
 import threading
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -20,8 +21,9 @@ from .inventory import InventoryError, collect
 from .lock import HostLock
 from .exposure import annotate
 from .mattermost import Poster, Summary, by_severity, commands_reply, output_reply, stamp, summary_message
-from .models import ActionStatus, Finding, FixAction, FixKind, Impact, Risk, ScanMethod, Target, TargetKind
-from .planner import Plan, Planner
+from .models import (ActionStatus, Candidate, Finding, FixAction, FixKind, Impact, Risk, ScanMethod, Target,
+                     TargetKind)
+from .planner import Plan, PlannedFix, Planner
 from .registry import Registry
 from .runner import CommandRunner
 from .store import Store
@@ -60,57 +62,91 @@ class Pipeline:
             log.info("deleted %d posts of dry runs", len(posts))
 
     def run(self) -> str:
-        """One scan. A dry run makes dry fixes; a normal run first deletes the dry fixes."""
+        """One scan: collect, select, plan, count, close, report, and run the automatic fixes.
+
+        A dry run makes dry fixes; a normal run first deletes the dry fixes.
+        """
         dry = self._settings.dry_run
         run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
-        results = self._folders.data / "results" / run_id
         with self._lock:
             if not dry:
                 self._clear_dry()
             previous = self._store.last_run_start(run_id, dry)
             self._store.start_run(run_id, dry)
             log.info("run %s starts%s", run_id, " (dry run)" if dry else "")
-            targets, findings, failed, scanned = self._scan(run_id)
-            targets = annotate(targets, self._runner, self._settings.exposure)
-            updates = self._upstream(targets, findings)
-        candidates = build(targets, findings, self._settings, updates, self._running_kernel())
-        summary = Summary(run_id=run_id, dry_run=dry, scanned=len(scanned),
-                          failed=[f.split(":", 1)[0] for f in failed])
+            scan = self._collect(run_id)
+        candidates = build(scan.targets, scan.findings, self._settings, scan.updates, self._running_kernel())
+        summary = Summary(run_id=run_id, dry_run=dry, scanned=len(scan.scanned),
+                          failed=[f.split(":", 1)[0] for f in scan.failed])
         summary.waiting_upstream = sum(1 for c in candidates if c.kind is FixKind.WAITING)
-        fresh = []
-        still_open: list[FixAction] = []  # open fixes of earlier runs that this run finds again
+        fixes = [c for c in candidates if c.kind is not FixKind.WAITING]
+        fresh, still_open = self._select(fixes, dry, summary)
+        actions = self._limit(self._plan(run_id, fresh, scan, dry), still_open, summary)
+        self._count(summary, run_id, actions, still_open, previous)
+        found = {(c.kind, t) for c in fixes for t in c.target_ids}
+        self._close(run_id, {a.key for a in still_open}, set(scan.scanned), found, dry)
+        self._report(run_id, summary, actions)
+        for action in actions:
+            if action.status is ActionStatus.AUTO:
+                self._run_fix(action, (ActionStatus.AUTO,))
+        status = "failed" if scan.failed else "done"
+        self._store.finish_run(run_id, status, f"{len(scan.findings)} findings, {len(actions)} actions")
+        log.info("run %s %s: %d findings, %d actions", run_id, status, len(scan.findings), len(actions))
+        return run_id
+
+    def _collect(self, run_id: str) -> Scan:
+        """Scan the targets, add their exposure, and check the registries."""
+        targets, findings, failed, scanned = self._scan(run_id)
+        targets = annotate(targets, self._runner, self._settings.exposure)
+        return Scan(targets, findings, failed, scanned, self._upstream(targets, findings))
+
+    def _select(self, candidates: list[Candidate], dry: bool,
+                summary: Summary) -> tuple[list[Candidate], list[FixAction]]:
+        """The new candidates to plan, and the open fixes of earlier runs that this run finds again.
+
+        An ignored fix, an approved or running fix, and a done fix of a kind that is not repeated get nothing.
+        An open fix keeps its post.
+        """
+        fresh: list[Candidate] = []
+        still_open: list[FixAction] = []
         for candidate in candidates:
-            if candidate.kind is FixKind.WAITING:
-                continue
             last = self._store.latest_by_key(candidate.key, dry)
             if last is not None and last.status is ActionStatus.IGNORED:
                 summary.ignored += 1
                 continue
-            if last is not None and last.status in QUEUED:
-                continue  # approved already
-            if last is not None and last.status is ActionStatus.DONE and candidate.kind in REPEAT_AFTER_DONE:
-                continue  # done; the image did not change since then
+            if last is not None and _settled(last, candidate.kind):
+                continue
             waiting = self._store.open_by_key(candidate.key, dry)
             if waiting is not None and waiting.post_id:
-                still_open.append(waiting)  # its post stays and waits; no new post
-                continue
-            fresh.append(candidate)
-        plan: Plan = self._planner.plan(run_id, fresh, targets, findings, results)
+                still_open.append(waiting)
+            else:
+                fresh.append(candidate)
+        return fresh, still_open
+
+    def _plan(self, run_id: str, fresh: list[Candidate], scan: Scan, dry: bool) -> list[FixAction]:
+        results = self._folders.data / "results" / run_id
+        plan: Plan = self._planner.plan(run_id, fresh, scan.targets, scan.findings, results)
         for note in plan.notes:
             log.warning("planner: %s", note)
         for change in agent_changes(plan):
             log.info("agent: %s", change)
-        actions = self._limit(self._actions(run_id, plan, targets, dry), still_open, summary)
+        return self._actions(run_id, plan, scan.targets, dry)
+
+    def _count(self, summary: Summary, run_id: str, actions: list[FixAction], still_open: list[FixAction],
+               previous: str) -> None:
         for action in [*actions, *still_open]:
             summary.add(action)
-        new = [a for a in actions if not self._store.seen_before(a.key, run_id, dry)]
+        new = [a for a in actions if not self._store.seen_before(a.key, run_id, summary.dry_run)]
         summary.new = len(new)
-        summary.done_since = self._store.done_since(previous, dry) if previous else 0
+        summary.done_since = self._store.done_since(previous, summary.dry_run) if previous else 0
         critical = any(a.risk is Risk.CRITICAL and a.status is not ActionStatus.AUTO for a in new)
         summary.mention = self._settings.mattermost.mention_on_critical if critical else ""
 
-        found: set[tuple[FixKind, str]] = {(c.kind, t) for c in candidates if c.kind is not FixKind.WAITING for t in c.target_ids}
-        self._close(run_id, {a.key for a in still_open}, set(scanned), found, dry)
+    def _report(self, run_id: str, summary: Summary, actions: list[FixAction]) -> None:
+        """Replace the summaries of the earlier runs of the same type. Post the new fixes, then link the summary."""
+        for old_run, post_id in self._store.summary_posts(summary.dry_run, run_id):
+            self.fix_posts.delete(post_id)
+            self._store.set_run_post(old_run, "")
         summary_post = self.fix_posts.post(summary_message(summary))
         if summary_post:
             self._store.set_run_post(run_id, summary_post)
@@ -119,13 +155,6 @@ class Pipeline:
             self.fix_posts.publish(action)
         if summary_post:
             self._link_summary(summary_post, summary)
-        for action in actions:
-            if action.status is ActionStatus.AUTO:
-                self._run_fix(action, (ActionStatus.AUTO,))
-        status = "failed" if failed else "done"
-        self._store.finish_run(run_id, status, f"{len(findings)} findings, {len(actions)} actions")
-        log.info("run %s %s: %d findings, %d actions", run_id, status, len(findings), len(actions))
-        return run_id
 
     def _link_summary(self, post_id: str, summary: Summary) -> None:
         """Edit the summary: each listed fix links to its post. Without a site URL, the summary stays."""
@@ -207,12 +236,7 @@ class Pipeline:
         actions: list[FixAction] = []
         for fix in plan.fixes:
             kind = fix.candidate.kind
-            if kind is FixKind.MANUAL:
-                status = ActionStatus.MANUAL
-            elif fix.impact is Impact.LOW and plan.ok and fix.reviewed:
-                status = ActionStatus.AUTO
-            else:
-                status = ActionStatus.AWAITING
+            status = first_status(fix, plan.ok)
             action = FixAction(
                 id=uuid.uuid4().hex, run_id=run_id, key=fix.candidate.key, kind=kind,
                 target_ids=fix.candidate.target_ids, packages=fix.packages, risk=fix.risk, impact=fix.impact,
@@ -284,6 +308,32 @@ class Pipeline:
             text = "interrupted by a restart of the service"
             if self._store.transition(action.id, (ActionStatus.RUNNING,), ActionStatus.FAILED, result=text):
                 self.fix_posts.change(action.id, f"Failed at {stamp()}.", output_reply(text))
+
+
+@dataclass(frozen=True)
+class Scan:
+    """The result of the scan step of a run."""
+
+    targets: list[Target]
+    findings: list[Finding]
+    failed: list[str]  # "<target>: <error>" of each target that the run could not scan
+    scanned: list[str]  # the IDs of the scanned targets
+    updates: dict[str, ImageUpdate]
+
+
+def _settled(last: FixAction, kind: FixKind) -> bool:
+    """True if an earlier fix with the same key needs no new fix: it is approved or running, or done for good."""
+    return last.status in QUEUED or (last.status is ActionStatus.DONE and kind in REPEAT_AFTER_DONE)
+
+
+def first_status(fix: PlannedFix, plan_ok: bool) -> ActionStatus:
+    """A manual fix waits for a person. A low-impact fix that the agent reviewed runs automatically. Each other
+    fix waits for an approval."""
+    if fix.candidate.kind is FixKind.MANUAL:
+        return ActionStatus.MANUAL
+    if fix.impact is Impact.LOW and plan_ok and fix.reviewed:
+        return ActionStatus.AUTO
+    return ActionStatus.AWAITING
 
 
 def _names(target: Target) -> str:

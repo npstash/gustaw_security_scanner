@@ -1,8 +1,9 @@
 # Example of config.yaml. The deployed copy is ${HOST_CONFIG_HOME}/gustaw/security_scanner/config.yaml.
 # Replace each <placeholder>. A deployment project keeps the copy of its host.
 
-# The daily scan, HH:MM in the local time of the host, or off: no daily scan; `scan` runs one by hand.
-schedule: "22:00"
+# The daily scan, HH:MM in the local time of the host, or off (the default): no daily scan; `scan` runs one by hand.
+# The deployment project of a host sets the time.
+schedule: "off"
 
 # The most fixes that wait at a time: for an approval, and for a person (manual). A scan posts the most severe first.
 limits:
@@ -57,14 +58,14 @@ docker:
   aio_mastercontainer: nextcloud-aio-mastercontainer
   aio_image_prefix: ghcr.io/nextcloud-releases/
 
-# The deployment project of the host. The manual steps name its files; the rebuild fixes run its deploy.sh.
+# The deployment project of the host. The manual steps name its files and its deploy.sh.
 deployment:
   workspace_folder: projects/deployment_<host>
   host_clone: /home/<user>/repos/deployment_<host>
-  host_home: /home/<user>
   host_name: <host>
   # The local images: the repository name of the image, its project in the workspace, its folder in the deployment
-  # project. A local image that is not here gets only manual fixes.
+  # project, and its Dockerfile in the project (default Dockerfile). A local image that is not here gets manual fixes
+  # without exact steps.
   local_images:
     <image>: {project_folder: projects/<group>/<project>, deploy_folder: <project>}
 

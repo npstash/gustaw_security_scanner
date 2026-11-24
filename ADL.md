@@ -87,3 +87,8 @@
 - 20261124-03 Opus-5.5 6814d3c7cd98 The service posts the summary first and edits it with the links after the fix posts; without a site URL the summary has no links
 - 20261124-04 Nestor 0844138b41c7 Findings only in kernels older than the running kernel get the fix remove_old_kernels: it purges the old kernels, has impact low and runs automatically
 - 20261124-05 Opus-5.5 0844138b41c7 The service reads the running kernel of the host from its own container; without a known version, each kernel finding goes to the kernel upgrade
+- 20261124-06 Nestor 19b49160cb8a The time of the daily scan is a setting of the deployment project; the project has no daily scan by default
+- 20261124-07 Nestor 19b49160cb8a A new scan deletes the summaries of the earlier scans of the same type (normal or dry)
+- 20261124-08 Nestor 19b49160cb8a The service deletes posts only for Unignore, for the dry fixes before a normal run, for the summaries of earlier scans, and for the command clear
+- 20261124-09 Nestor 19b49160cb8a A local image pins its base image with a digest and its OS packages with an apt snapshot; a fix of its OS packages is a manual fix that raises the snapshot
+- 20261124-10 Nestor 19b49160cb8a There is no rebuild fix kind: a rebuild of a pinned image does not change its packages

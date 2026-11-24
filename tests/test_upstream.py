@@ -81,20 +81,6 @@ def test_upstream_finds_a_rebuilt_tag_and_a_patch_tag(tmp_path: Path) -> None:
     assert same.check(target, findings).rebuilt == ""
 
 
-def test_rebuild_runs_deploy_sh_as_the_user(tmp_path: Path) -> None:
-    from fakes import container, docker_inventory
-    runner = FakeRunner()
-    docker_inventory(runner, [container("agent_broker", "sha256:9", "agent_broker:latest", "agent_broker", "broker")],
-                     [{"Id": "sha256:9", "RepoDigests": []}])
-    conf = settings()
-    action = FixAction(id="a1", run_id="r", key="k", kind=FixKind.REBUILD, target_ids=("image-agent_broker-latest",),
-                       packages=(), risk=Risk.HIGH, impact=Impact.MEDIUM, summary="s", effect="e", manual_steps=(),
-                       finding_keys=())
-    [step] = Executor(runner, conf.docker, conf.deployment).prepare(action)
-    assert step.display.startswith("on host (user ")
-    assert step.display.endswith("/home/u/repos/deployment_h/gustaw_agent_broker/deploy.sh --pull")
-
-
 def test_the_planner_keeps_its_request_and_reply(tmp_path: Path) -> None:
     host = Target(id="host", kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS, exposure="the Docker host")
     cands = build([host], [Finding("host", "CVE-1", "openssl", "ubuntu", "1", "2", "HIGH")], settings(), {})

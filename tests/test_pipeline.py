@@ -291,7 +291,8 @@ def test_the_summary_lists_the_waiting_fixes_with_a_link_to_each_post(tmp_path: 
         title = f"\\[dry run\\] {fix.target_name} — {fix.summary}"
         assert f"- {'🟠'} high [{title}](https://mm.example/home-ops/pl/{fix.post_id})" in summary
     lines = summary.split("\n")
-    assert lines[lines.index(next(x for x in lines if x.startswith("Approve (reboot needed)"))) + 1].startswith("- 🟠 high [")
+    reboot = next(i for i, x in enumerate(lines) if x.startswith("Approve (reboot needed)"))
+    assert lines[reboot + 1].startswith("- 🟠 high [")
     assert "Automatic (runs now): 🔴 1 critical\n" in summary and "openssl" not in summary  # no list of automatic fixes
 
 
@@ -322,3 +323,17 @@ def test_the_old_kernels_are_removed_automatically_without_a_reboot(tmp_path: Pa
     [purge] = [call for call in runner.calls if "sh" in call]
     assert "apt-get purge" in purge[-1] and not any("install" in call for call in runner.calls)
     assert "Automatic (runs now): 🟠 1 high" in str(poster.messages[0]["text"])
+
+
+def test_a_run_replaces_the_summary_of_the_earlier_run_of_the_same_type(tmp_path: Path) -> None:
+    dry, store, poster, _ = make(tmp_path)
+    dry.run()
+    dry.run()
+    summaries = [p for p, m in poster.channel.items() if str(m.get("text", "")).startswith("#### Security scan")]
+    assert len(summaries) == 1 and summaries != ["p1"] and "p1" in poster.deleted  # the first dry summary is gone
+    normal, _, _, _ = make(tmp_path, dry=False, poster=poster)
+    normal.run()
+    first = [p for p, m in poster.channel.items() if str(m.get("text", "")).startswith("#### Security scan")]
+    normal.run()
+    last = [p for p, m in poster.channel.items() if str(m.get("text", "")).startswith("#### Security scan")]
+    assert len(first) == 1 and len(last) == 1 and first != last and first[0] in poster.deleted

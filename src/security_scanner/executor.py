@@ -6,15 +6,15 @@ host (PID 1). This needs the Docker socket, which gives root on the host in any 
 from __future__ import annotations
 
 import logging
-import os
 import re
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 from .candidates import PACKAGE_NAME
-from .config import DeploymentSettings, DockerSettings
+from .config import DockerSettings
 from .inventory import collect
 from .models import FixAction, FixKind, Target
-from .runner import CommandRunner
+from .runner import CommandResult, CommandRunner
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +53,8 @@ class Step:
     argv: tuple[str, ...]
     timeout: float
     check: bool = True  # false: a non-zero return code is a result, not an error
+    # The output line for the return code 0 and for another return code. Empty: "ok: <command>".
+    meaning: tuple[str, str] = ("", "")
 
     @property
     def display(self) -> str:
@@ -66,6 +68,11 @@ class Step:
             return "on host (root): " + " ".join(inner)
         return " ".join(self.argv)
 
+    def report(self, result: CommandResult) -> str:
+        """The output line of a step that did not fail."""
+        line = self.meaning[0] if result.ok else self.meaning[1]
+        return line or f"ok: {self.display}"
+
 
 @dataclass(frozen=True)
 class Outcome:
@@ -73,103 +80,144 @@ class Outcome:
     text: str
 
 
-class Executor:
-    def __init__(self, runner: CommandRunner, docker: DockerSettings,
-                 deployment: DeploymentSettings | None = None) -> None:
-        self._runner = runner
-        self._docker = docker
-        self._deployment = deployment
+class Host:
+    """Makes a command that runs in the namespaces of the host, in a short-lived container of this image."""
 
-    def host(self, action: FixAction, command: list[str]) -> list[str]:
+    def __init__(self, image: str) -> None:
+        self._image = image
+
+    def root(self, action: FixAction, command: list[str]) -> tuple[str, ...]:
         """A command in the namespaces of the host, as root."""
-        return ["docker", "run", "--rm", "--privileged", "--pid=host", "--network=host",
+        return ("docker", "run", "--rm", "--privileged", "--pid=host", "--network=host",
                 "--name", f"security_scanner-fix-{action.id[:12]}", "--entrypoint", "nsenter",
-                self._docker.self_image, "--target", "1", "--mount", "--uts", "--ipc", "--net", "--pid", "--",
-                *command]
+                self._image, "--target", "1", "--mount", "--uts", "--ipc", "--net", "--pid", "--", *command)
 
+
+class FixCommands(ABC):
+    """The command template of one fix kind. The action gives only checked values."""
+
+    needs_targets = False  # true: the steps need the current containers
+
+    @abstractmethod
     def steps(self, action: FixAction, targets: list[Target]) -> list[Step]:
         """The commands of the action. Raise FixError if a value is not valid or a target is gone."""
-        if action.kind is FixKind.APT_UPGRADE:
-            if not action.packages:
-                raise FixError("no packages")
-            for package in action.packages:
-                if not PACKAGE_NAME.match(package):
-                    raise FixError(f"not a valid package name: {package!r}")
-            apt = [
-                Step(tuple(self.host(action, [*APT_ENV, "apt-get", "update", "-q"])), 1800),
-                Step(tuple(self.host(action, [*APT_ENV, "apt-get", "install", "-y", "-q", "--only-upgrade",
-                                              *APT_OPTIONS, *action.packages])), 3600),
-            ]
-            if any(KERNEL_IMAGE_META.match(package) for package in action.packages):
-                apt.append(Step(tuple(self.host(action, [*APT_ENV, "sh", "-c", REMOVE_OLD_KERNELS])), 1800))
-            apt.append(Step(tuple(self.host(action, ["test", "-f", "/run/reboot-required"])), 120, check=False))
-            return apt
-        if action.kind is FixKind.REMOVE_OLD_KERNELS:
-            return [Step(tuple(self.host(action, [*APT_ENV, "sh", "-c", REMOVE_OLD_KERNELS])), 1800)]
-        if action.kind is FixKind.PULL_RECREATE:
-            by_id = {t.id: t for t in targets}
-            result: list[Step] = []
-            for target_id in action.target_ids:
-                target = by_id.get(target_id)
-                if target is None or not target.compose:
-                    raise FixError(f"the target {target_id} has no Compose container now")
-                projects: dict[tuple[str, str, tuple[str, ...]], list[str]] = {}
-                for ref in target.compose:
-                    for value in (ref.project, ref.service):
-                        if not SAFE_NAME.match(value):
-                            raise FixError(f"not a valid Compose name: {value!r}")
-                    for path in (ref.working_dir, *ref.config_files):
-                        if not SAFE_PATH.match(path) or ".." in path:
-                            raise FixError(f"not a valid path: {path!r}")
-                    projects.setdefault((ref.project, ref.working_dir, ref.config_files), []).append(ref.service)
-                for (project, working_dir, files), services in sorted(projects.items()):
-                    base = ["docker", "compose", "--project-name", project, "--project-directory", working_dir]
-                    for file in files:
-                        base += ["--file", file]
-                    names = sorted(set(services))
-                    result.append(Step(tuple(self.host(action, [*base, "pull", *names])), 3600))
-                    result.append(Step(tuple(self.host(action, [*base, "up", "-d", "--no-deps", *names])), 1800))
-            return result
-        if action.kind is FixKind.REBUILD:
-            d = self._deployment
-            if d is None:
-                raise FixError("no deployment settings")
-            by_id = {t.id: t for t in targets}
-            result_steps: list[Step] = []
-            for target_id in action.target_ids:
-                target = by_id.get(target_id)
-                if target is None:
-                    raise FixError(f"the target {target_id} has no container now")
-                name = target.image_ref.split("@", 1)[0].split(":", 1)[0].rsplit("/", 1)[-1]
-                local = d.local_images.get(name)
-                if local is None or not SAFE_NAME.match(local.deploy_folder):
-                    raise FixError(f"no deployment folder for the image {name!r}")
-                for path in (d.host_clone, d.host_home):
-                    if not SAFE_PATH.match(path) or ".." in path:
-                        raise FixError(f"not a valid path: {path!r}")
-                # As the user of the service, not as root: deploy.sh refuses root.
-                result_steps.append(Step(tuple(self.host(action, [
-                    "setpriv", f"--reuid={os.getuid()}", f"--regid={os.getgid()}", "--init-groups",
-                    "env", f"HOME={d.host_home}", f"{d.host_clone}/{local.deploy_folder}/deploy.sh", "--pull"])),
-                    3600))
-            return result_steps
-        if action.kind is FixKind.AIO_UPDATE:
-            name = self._docker.aio_mastercontainer
-            if not SAFE_NAME.match(name):
-                raise FixError(f"not a valid container name: {name!r}")
-            return [Step(("docker", "exec", "--env", "AUTOMATIC_UPDATES=1", "--env", "DAILY_BACKUP=0",
-                          "--env", "CHECK_BACKUP=0", "--env", "STOP_CONTAINERS=1", "--env", "START_CONTAINERS=1",
-                          name, "/daily-backup.sh"), 7200)]
-        raise FixError(f"the kind {action.kind.value} has no command")
+
+
+class AptUpgrade(FixCommands):
+    """apt-get install --only-upgrade of the packages. A kernel fix then removes the old kernels."""
+
+    def __init__(self, host: Host) -> None:
+        self._host = host
+
+    def steps(self, action: FixAction, targets: list[Target]) -> list[Step]:
+        if not action.packages:
+            raise FixError("no packages")
+        for package in action.packages:
+            if not PACKAGE_NAME.match(package):
+                raise FixError(f"not a valid package name: {package!r}")
+        steps = [
+            Step(self._host.root(action, [*APT_ENV, "apt-get", "update", "-q"]), 1800),
+            Step(self._host.root(action, [*APT_ENV, "apt-get", "install", "-y", "-q", "--only-upgrade",
+                                          *APT_OPTIONS, *action.packages]), 3600),
+        ]
+        if any(KERNEL_IMAGE_META.match(package) for package in action.packages):
+            steps += RemoveOldKernels(self._host).steps(action, targets)
+        steps.append(Step(self._host.root(action, ["test", "-f", "/run/reboot-required"]), 120, check=False,
+                          meaning=("A reboot is necessary.", "No reboot is necessary.")))
+        return steps
+
+
+class RemoveOldKernels(FixCommands):
+    """Purge the packages of each kernel version that is not running and is not the newest."""
+
+    def __init__(self, host: Host) -> None:
+        self._host = host
+
+    def steps(self, action: FixAction, targets: list[Target]) -> list[Step]:
+        return [Step(self._host.root(action, [*APT_ENV, "sh", "-c", REMOVE_OLD_KERNELS]), 1800)]
+
+
+class PullRecreate(FixCommands):
+    """docker compose pull and up of the services of the image, from the Compose labels of its containers."""
+
+    needs_targets = True
+
+    def __init__(self, host: Host) -> None:
+        self._host = host
+
+    def steps(self, action: FixAction, targets: list[Target]) -> list[Step]:
+        by_id = {t.id: t for t in targets}
+        result: list[Step] = []
+        for target_id in action.target_ids:
+            target = by_id.get(target_id)
+            if target is None or not target.compose:
+                raise FixError(f"the target {target_id} has no Compose container now")
+            projects: dict[tuple[str, str, tuple[str, ...]], list[str]] = {}
+            for ref in target.compose:
+                for value in (ref.project, ref.service):
+                    if not SAFE_NAME.match(value):
+                        raise FixError(f"not a valid Compose name: {value!r}")
+                for path in (ref.working_dir, *ref.config_files):
+                    _check_path(path)
+                projects.setdefault((ref.project, ref.working_dir, ref.config_files), []).append(ref.service)
+            for (project, working_dir, files), services in sorted(projects.items()):
+                base = ["docker", "compose", "--project-name", project, "--project-directory", working_dir]
+                for file in files:
+                    base += ["--file", file]
+                names = sorted(set(services))
+                result.append(Step(self._host.root(action, [*base, "pull", *names]), 3600))
+                result.append(Step(self._host.root(action, [*base, "up", "-d", "--no-deps", *names]), 1800))
+        return result
+
+
+class AioUpdate(FixCommands):
+    """The update procedure of the Nextcloud AIO mastercontainer."""
+
+    def __init__(self, mastercontainer: str) -> None:
+        self._name = mastercontainer
+
+    def steps(self, action: FixAction, targets: list[Target]) -> list[Step]:
+        if not SAFE_NAME.match(self._name):
+            raise FixError(f"not a valid container name: {self._name!r}")
+        return [Step(("docker", "exec", "--env", "AUTOMATIC_UPDATES=1", "--env", "DAILY_BACKUP=0",
+                      "--env", "CHECK_BACKUP=0", "--env", "STOP_CONTAINERS=1", "--env", "START_CONTAINERS=1",
+                      self._name, "/daily-backup.sh"), 7200)]
+
+
+def _check_path(path: str) -> None:
+    if not SAFE_PATH.match(path) or ".." in path:
+        raise FixError(f"not a valid path: {path!r}")
+
+
+class Executor:
+    def __init__(self, runner: CommandRunner, docker: DockerSettings) -> None:
+        self._runner = runner
+        host = Host(docker.self_image)
+        self._kinds: dict[FixKind, FixCommands] = {
+            FixKind.APT_UPGRADE: AptUpgrade(host),
+            FixKind.REMOVE_OLD_KERNELS: RemoveOldKernels(host),
+            FixKind.PULL_RECREATE: PullRecreate(host),
+            FixKind.AIO_UPDATE: AioUpdate(docker.aio_mastercontainer),
+        }
+
+    def _commands(self, action: FixAction) -> FixCommands:
+        commands = self._kinds.get(action.kind)
+        if commands is None:
+            raise FixError(f"the kind {action.kind.value} has no command")
+        return commands
+
+    def steps(self, action: FixAction, targets: list[Target]) -> list[Step]:
+        """The commands of the action for the given containers. Raise FixError."""
+        return self._commands(action).steps(action, targets)
 
     def prepare(self, action: FixAction) -> list[Step]:
         """The commands of the action, from the current containers. Raise FixError."""
+        commands = self._commands(action)
         try:
-            needs_targets = action.kind in (FixKind.PULL_RECREATE, FixKind.REBUILD)
-            targets = collect(self._runner) if needs_targets else []
+            targets = collect(self._runner) if commands.needs_targets else []
         except (RuntimeError, ValueError) as exc:
             raise FixError(str(exc)) from exc
-        return self.steps(action, targets)
+        return commands.steps(action, targets)
 
     def execute(self, action: FixAction, steps: list[Step]) -> Outcome:
         """Run the commands, one after the other. A dry fix runs no command."""
@@ -182,8 +230,5 @@ class Executor:
             if step.check and not result.ok:
                 lines.append(f"failed ({result.returncode}): {step.display}\n{result.tail(15)}")
                 return Outcome(False, "\n".join(lines))
-            if action.kind is FixKind.APT_UPGRADE and step.argv[-1] == "/run/reboot-required":
-                lines.append("A reboot is necessary." if result.ok else "No reboot is necessary.")
-            else:
-                lines.append(f"ok: {step.display}")
+            lines.append(step.report(result))
         return Outcome(True, "\n".join(lines))

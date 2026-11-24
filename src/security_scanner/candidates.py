@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterable
+from datetime import datetime, timezone
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 
 from .config import Settings
 from .models import Candidate, Finding, FixKind, Impact, Risk, Target, TargetKind, finding_key, max_risk
 from .registry import RegistryError, parse_reference
-from .steps import host_library_steps, kernel_steps, library_steps, rebuild_steps, tag_steps
+from .steps import host_library_steps, kernel_steps, library_steps, snapshot_steps, tag_steps
 from .upstream import ImageUpdate
 
 APT_PACKAGE_TYPES = frozenset({"ubuntu", "debian"})
@@ -67,92 +69,113 @@ def build(targets: list[Target], findings: list[Finding], settings: Settings,
     return result
 
 
-def kernel_version(text: str) -> tuple[int, ...] | None:
+KernelVersion = tuple[int, ...] | None
+
+
+def kernel_version(text: str) -> KernelVersion:
     """The version of a kernel release or package as numbers, e.g. (7, 0, 0, 44) for 7.0.0-44-generic."""
     match = re.match(r"^(\d+)\.(\d+)\.(\d+)-(\d+)", text)
     return tuple(int(part) for part in match.groups()) if match is not None else None
 
 
-def _old_kernel(package: str, running: tuple[int, ...] | None) -> bool:
+def _old_kernel(package: str, running: KernelVersion) -> bool:
     """True for a package of a kernel version older than the running kernel."""
     match = VERSIONED_KERNEL.match(package)
     version = kernel_version(match.group(1)) if match is not None else None
     return running is not None and version is not None and version < running
 
 
+@dataclass(frozen=True)
+class HostGroup:
+    """A group of host findings with one fix. ``matches`` takes a finding and the running kernel version."""
+
+    name: str
+    matches: Callable[[Finding, KernelVersion], bool]
+    build: Callable[[Target, list[Finding], Settings, str], Candidate]
+
+
+@dataclass(frozen=True)
+class AptGroup:
+    """An apt upgrade of a group of host packages."""
+
+    name: str
+    impact: Impact
+    reason: str
+    summary: str
+    reboot: bool = False  # true: the manual steps of a reboot
+
+    def build(self, target: Target, members: list[Finding], settings: Settings, running_kernel: str) -> Candidate:
+        packages = upgrade_packages([f.package for f in members])
+        return Candidate(
+            key=f"apt_upgrade:{target.id}:{self.name}:{_hash(f'{f.package}={f.fixed}' for f in members)}",
+            kind=FixKind.APT_UPGRADE, target_ids=(target.id,), packages=packages,
+            finding_keys=tuple(finding_key(f) for f in members), risk=max_risk(*(f.risk for f in members)),
+            impact=self.impact, reason=self.reason,
+            default_summary=f"{self.summary}: {', '.join(packages[:8])}{' …' if len(packages) > 8 else ''}",
+            steps=kernel_steps(settings.deployment) if self.reboot else (),
+        )
+
+
+def _old_kernels(target: Target, members: list[Finding], settings: Settings, running_kernel: str) -> Candidate:
+    versions = sorted({m.group(1) for f in members if (m := VERSIONED_KERNEL.match(f.package)) is not None},
+                      key=lambda v: kernel_version(v) or ())
+    return Candidate(
+        key=f"remove_old_kernels:{target.id}:{_hash(versions)}", kind=FixKind.REMOVE_OLD_KERNELS,
+        target_ids=(target.id,), packages=(), finding_keys=tuple(finding_key(f) for f in members),
+        risk=max_risk(*(f.risk for f in members)), impact=Impact.LOW,
+        reason="The packages belong to kernels that do not run. The fix only purges them: no service stops, "
+               "no reboot is necessary.",
+        default_summary=f"Remove the old kernels of the host: {', '.join(versions)}",
+        facts=(f"The running kernel is {running_kernel}. The findings are in older kernel versions: "
+               f"{', '.join(versions)}. The fix purges their packages; it installs nothing and needs no reboot.",),
+    )
+
+
+def _host_libraries(target: Target, members: list[Finding], settings: Settings, running_kernel: str) -> Candidate:
+    packages = tuple(sorted({f.package for f in members}))
+    return Candidate(
+        key=f"manual:{target.id}:libraries:{_hash(f'{f.package}={f.fixed}' for f in members)}",
+        kind=FixKind.MANUAL, target_ids=(target.id,), packages=packages,
+        finding_keys=tuple(finding_key(f) for f in members), risk=max_risk(*(f.risk for f in members)),
+        impact=Impact.HIGH, reason="These packages are not from apt. The pipeline has no automatic fix for them.",
+        default_summary=f"Update the non-apt packages on the host: {', '.join(packages[:8])}",
+        steps=host_library_steps(members, settings.deployment),
+    )
+
+
+def _apt(finding: Finding) -> bool:
+    return finding.package_type in APT_PACKAGE_TYPES and PACKAGE_NAME.match(finding.package) is not None
+
+
+def _reboot(package: str) -> bool:
+    return any(rule.match(package) for rule in (KERNEL, VERSIONED_KERNEL, REBOOT))
+
+
+PACKAGES = AptGroup("packages", Impact.LOW, "The services keep running. needrestart only lists the processes to "
+                    "restart.", "Upgrade host packages")
+DOCKER = AptGroup("docker", Impact.MEDIUM, "The upgrade restarts dockerd: each container, Nextcloud included, stops "
+                  "for a time.", "Upgrade the Docker engine of the host")
+REBOOT_GROUP = AptGroup("reboot", Impact.HIGH, "The fix is active only after a reboot of the host. The reboot is a "
+                        "manual step.", "Upgrade the kernel or core libraries of the host", reboot=True)
+# The first group that matches a finding gets it.
+HOST_GROUPS: tuple[HostGroup, ...] = (
+    HostGroup("libraries", lambda f, running: not _apt(f), _host_libraries),
+    HostGroup("old_kernels", lambda f, running: _old_kernel(f.package, running), _old_kernels),
+    HostGroup("reboot", lambda f, running: _reboot(f.package), REBOOT_GROUP.build),
+    HostGroup("docker", lambda f, running: DOCKER_ENGINE.match(f.package) is not None, DOCKER.build),
+    HostGroup("packages", lambda f, running: True, PACKAGES.build),
+)
+
+
 def _host_candidates(target: Target, fixable: list[Finding], settings: Settings,
                      running_kernel: str = "") -> list[Candidate]:
-    groups: dict[str, list[Finding]] = {}
-    manual: list[Finding] = []
-    old_kernels: list[Finding] = []
+    """One fix for each group of host findings, in the order of HOST_GROUPS."""
     running = kernel_version(running_kernel)
+    members: dict[str, list[Finding]] = {}
     for finding in fixable:
-        if finding.package_type not in APT_PACKAGE_TYPES or not PACKAGE_NAME.match(finding.package):
-            manual.append(finding)
-        elif _old_kernel(finding.package, running):
-            old_kernels.append(finding)
-        elif KERNEL.match(finding.package) or VERSIONED_KERNEL.match(finding.package) or REBOOT.match(finding.package):
-            groups.setdefault("reboot", []).append(finding)
-        elif DOCKER_ENGINE.match(finding.package):
-            groups.setdefault("docker", []).append(finding)
-        else:
-            groups.setdefault("packages", []).append(finding)
-    rules: dict[str, tuple[Impact, str, str]] = {
-        "packages": (Impact.LOW, "The services keep running. needrestart only lists the processes to restart.",
-                     "Upgrade host packages"),
-        "docker": (Impact.MEDIUM, "The upgrade restarts dockerd: each container, Nextcloud included, stops for a time.",
-                   "Upgrade the Docker engine of the host"),
-        "reboot": (Impact.HIGH, "The fix is active only after a reboot of the host. The reboot is a manual step.",
-                   "Upgrade the kernel or core libraries of the host"),
-    }
-    result: list[Candidate] = []
-    for group, members in groups.items():
-        impact, reason, summary = rules[group]
-        packages = upgrade_packages([f.package for f in members])
-        result.append(Candidate(
-            key=f"apt_upgrade:{target.id}:{group}:{_hash(f'{f.package}={f.fixed}' for f in members)}",
-            kind=FixKind.APT_UPGRADE,
-            target_ids=(target.id,),
-            packages=packages,
-            finding_keys=tuple(finding_key(f) for f in members),
-            risk=max_risk(*(f.risk for f in members)),
-            impact=impact,
-            reason=reason,
-            default_summary=f"{summary}: {', '.join(packages[:8])}{' …' if len(packages) > 8 else ''}",
-            steps=kernel_steps(settings.deployment) if group == "reboot" else (),
-        ))
-    if old_kernels:
-        versions = sorted({m.group(1) for f in old_kernels if (m := VERSIONED_KERNEL.match(f.package)) is not None},
-                          key=lambda v: kernel_version(v) or ())
-        result.append(Candidate(
-            key=f"remove_old_kernels:{target.id}:{_hash(versions)}",
-            kind=FixKind.REMOVE_OLD_KERNELS,
-            target_ids=(target.id,),
-            packages=(),
-            finding_keys=tuple(finding_key(f) for f in old_kernels),
-            risk=max_risk(*(f.risk for f in old_kernels)),
-            impact=Impact.LOW,
-            reason="The packages belong to kernels that do not run. The fix only purges them: no service stops, "
-                   "no reboot is necessary.",
-            default_summary=f"Remove the old kernels of the host: {', '.join(versions)}",
-            facts=(f"The running kernel is {running_kernel}. The findings are in older kernel versions: "
-                   f"{', '.join(versions)}. The fix purges their packages; it installs nothing and needs no reboot.",),
-        ))
-    if manual:
-        packages = tuple(sorted({f.package for f in manual}))
-        result.append(Candidate(
-            key=f"manual:{target.id}:libraries:{_hash(f'{f.package}={f.fixed}' for f in manual)}",
-            kind=FixKind.MANUAL,
-            target_ids=(target.id,),
-            packages=packages,
-            finding_keys=tuple(finding_key(f) for f in manual),
-            risk=max_risk(*(f.risk for f in manual)),
-            impact=Impact.HIGH,
-            reason="These packages are not from apt. The pipeline has no automatic fix for them.",
-            default_summary=f"Update the non-apt packages on the host: {', '.join(packages[:8])}",
-            steps=host_library_steps(manual, settings.deployment),
-        ))
-    return result
+        group = next(g for g in HOST_GROUPS if g.matches(finding, running))
+        members.setdefault(group.name, []).append(finding)
+    return [g.build(target, members[g.name], settings, running_kernel) for g in HOST_GROUPS if g.name in members]
 
 
 def kernel_meta(flavour: str) -> tuple[str, ...]:
@@ -179,6 +202,11 @@ def covers(package: str, chosen: set[str]) -> bool:
     return match is not None and kernel_meta(match.group(2) or "generic")[0] in chosen
 
 
+def apt_snapshot_now() -> str:
+    """The apt snapshot of now, e.g. 20261124T101500Z: it has each fix that the scan knows."""
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
 def _repository(image_ref: str) -> str:
     try:
         return parse_reference(image_ref).name.rsplit("/", 1)[-1]
@@ -187,35 +215,25 @@ def _repository(image_ref: str) -> str:
 
 
 def _local_candidates(target: Target, fixable: list[Finding], settings: Settings) -> list[Candidate]:
-    """A local build: OS packages need a new base image; libraries need new pins in the project."""
-    name = _repository(target.image_ref)
-    local = settings.deployment.local_images.get(name)
-    is_self = name == _repository(settings.docker.self_image)
-    containers = ", ".join(target.containers)
+    """A local build. Its Dockerfile pins the OS packages to an apt snapshot, and the project pins the libraries:
+    each fix is a change of the code."""
+    local = settings.deployment.local_images.get(_repository(target.image_ref))
     result: list[Candidate] = []
     os_findings = [f for f in fixable if f.os_layer]
     lib_findings = [f for f in fixable if not f.os_layer]
     if os_findings:
-        keys = tuple(finding_key(f) for f in os_findings)
-        risk = max_risk(*(f.risk for f in os_findings))
-        steps = rebuild_steps(target, local, settings.deployment) if local is not None else ()
-        if local is not None and not is_self:
-            result.append(Candidate(
-                key=f"rebuild:{target.id}:{target.image_id[-12:]}", kind=FixKind.REBUILD, target_ids=(target.id,),
-                packages=(), finding_keys=keys, risk=risk, impact=Impact.MEDIUM,
-                reason=f"The new image replaces {containers}: the service stops for a moment.",
-                default_summary=f"Build {target.image_ref} again with the newest base image ({containers})",
-                steps=steps, facts=("the OS packages of the base image have fixes",),
-            ))
-        else:
-            why = ("The service would stop its own fix." if is_self
-                   else "The image is not in deployment.local_images of the configuration.")
-            result.append(Candidate(
-                key=f"manual:{target.id}:rebuild:{target.image_id[-12:]}", kind=FixKind.MANUAL,
-                target_ids=(target.id,), packages=(), finding_keys=keys, risk=risk, impact=Impact.HIGH,
-                reason=why, default_summary=f"Build {target.image_ref} again with the newest base image",
-                steps=steps,
-            ))
+        snapshot = apt_snapshot_now()
+        result.append(Candidate(
+            key=f"manual:{target.id}:snapshot:{_hash(f'{f.package}={f.fixed}' for f in os_findings)}",
+            kind=FixKind.MANUAL, target_ids=(target.id,), packages=(),
+            finding_keys=tuple(finding_key(f) for f in os_findings),
+            risk=max_risk(*(f.risk for f in os_findings)), impact=Impact.HIGH,
+            reason="The Dockerfile pins the OS packages to an apt snapshot: a newer snapshot is a change of the code."
+            if local is not None else "The image is not in deployment.local_images of the configuration.",
+            default_summary=f"Raise the apt snapshot of {target.image_ref} to {snapshot}",
+            steps=snapshot_steps(target, local, settings.deployment, snapshot) if local is not None else (),
+            facts=("the Ubuntu archive has the fixed OS packages; a newer apt snapshot installs them",),
+        ))
     if lib_findings:
         result.append(Candidate(
             key=f"manual:{target.id}:libraries:{_hash(f'{f.package}={f.fixed}' for f in lib_findings)}",

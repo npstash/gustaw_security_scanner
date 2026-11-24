@@ -62,15 +62,19 @@ def library_steps(target: Target, findings: list[Finding], local: LocalImage, d:
         f"each component: {listed}{more}. A package that is not pinned comes from another package: raise that one.",
         f"Run `./run.sh test` in each changed component of `{local.project_folder}`.",
         f"Commit and push `{local.project_folder}`.",
-        _deploy(d, local.deploy_folder, "--pull"),
+        _deploy(d, local.deploy_folder),
         _check(target),
     )
 
 
-def rebuild_steps(target: Target, local: LocalImage, d: DeploymentSettings) -> tuple[str, ...]:
+def snapshot_steps(target: Target, local: LocalImage, d: DeploymentSettings, snapshot: str) -> tuple[str, ...]:
+    """Raise the apt snapshot of a local image: its build then installs the fixed OS packages."""
+    dockerfile = f"{local.project_folder}/{local.dockerfile}"
     return (
-        _deploy(d, local.deploy_folder, "--pull") + ". It builds the image again with the newest base image. "
-        "The service stops for a moment.",
+        f"In the workspace, in `{dockerfile}`: set `ARG APT_SNAPSHOT=` to `{snapshot}`.",
+        f"Commit and push only this file: `git -C {local.project_folder} commit -m \"Raise the apt snapshot to "
+        f"{snapshot}\" -- {local.dockerfile} && git -C {local.project_folder} push`",
+        _deploy(d, local.deploy_folder),
         _check(target),
     )
 

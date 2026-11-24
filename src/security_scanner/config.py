@@ -106,15 +106,15 @@ class LocalImage:
 
     project_folder: str  # e.g. projects/gustaw/gustaw_agent_broker
     deploy_folder: str  # e.g. gustaw_agent_broker
+    dockerfile: str = "Dockerfile"  # the Dockerfile in the project folder, e.g. components/broker_service/Dockerfile
 
 
 @dataclass(frozen=True)
 class DeploymentSettings:
-    """The deployment project of the host. The manual steps and the rebuild fixes use it."""
+    """The deployment project of the host. The manual steps use it."""
 
     workspace_folder: str  # the deployment project in the workspace, e.g. projects/deployment_nuc15
     host_clone: str  # the clone on the host, e.g. /home/<user>/repos/deployment_<host>
-    host_home: str  # HOME of the user that deploys
     host_name: str  # the name of the host in the steps, e.g. nuc15
     local_images: dict[str, LocalImage]  # the image repository, e.g. agent_broker
 
@@ -173,7 +173,7 @@ def parse(raw: object) -> Settings:
     """The settings from the parsed YAML."""
     try:
         root = as_dict(raw, "config")
-        schedule = as_str(root.get("schedule", "22:00"), "schedule")
+        schedule = as_str(root.get("schedule", "off"), "schedule")
         match = _TIME.match(schedule)
         if match is None and schedule != "off":
             raise ConfigError("schedule: expected HH:MM or off")
@@ -190,6 +190,7 @@ def parse(raw: object) -> Settings:
             local_images[name] = LocalImage(
                 project_folder=as_str(image.get("project_folder"), f"deployment.local_images.{name}.project_folder"),
                 deploy_folder=as_str(image.get("deploy_folder"), f"deployment.local_images.{name}.deploy_folder"),
+                dockerfile=as_str(image.get("dockerfile", "Dockerfile"), f"deployment.local_images.{name}.dockerfile"),
             )
         agents: dict[str, PlannerAgent] = {}
         for agent_name, raw_agent in as_dict(pl.get("agents"), "planner.agents").items():
@@ -252,7 +253,6 @@ def parse(raw: object) -> Settings:
             deployment=DeploymentSettings(
                 workspace_folder=as_str(deployment.get("workspace_folder"), "deployment.workspace_folder"),
                 host_clone=as_str(deployment.get("host_clone"), "deployment.host_clone"),
-                host_home=as_str(deployment.get("host_home"), "deployment.host_home"),
                 host_name=as_str(deployment.get("host_name", "the host"), "deployment.host_name"),
                 local_images=local_images,
             ),
@@ -267,9 +267,8 @@ def parse(raw: object) -> Settings:
         raise ConfigError(str(exc)) from exc
     default = as_str(pl.get("model"), "planner.model")
     settings = replace(settings, planner=settings.planner.choose(default))
-    for path in (settings.deployment.host_clone, settings.deployment.host_home):
-        if not _PATH.match(path):
-            raise ConfigError(f"deployment: not a valid absolute path: {path!r}")
+    if not _PATH.match(settings.deployment.host_clone):
+        raise ConfigError(f"deployment: not a valid absolute path: {settings.deployment.host_clone!r}")
     if not _DIGEST.search(settings.trivy.image):
         raise ConfigError("trivy.image: pin the image with its digest, e.g. aquasec/trivy:0.76.2@sha256:...")
     return settings
