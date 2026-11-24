@@ -104,6 +104,8 @@ class Executor:
                 apt.append(Step(tuple(self.host(action, [*APT_ENV, "sh", "-c", REMOVE_OLD_KERNELS])), 1800))
             apt.append(Step(tuple(self.host(action, ["test", "-f", "/run/reboot-required"])), 120, check=False))
             return apt
+        if action.kind is FixKind.REMOVE_OLD_KERNELS:
+            return [Step(tuple(self.host(action, [*APT_ENV, "sh", "-c", REMOVE_OLD_KERNELS])), 1800)]
         if action.kind is FixKind.PULL_RECREATE:
             by_id = {t.id: t for t in targets}
             result: list[Step] = []

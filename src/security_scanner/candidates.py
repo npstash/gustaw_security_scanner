@@ -31,7 +31,8 @@ def _hash(parts: Iterable[str]) -> str:
 
 
 def build(targets: list[Target], findings: list[Finding], settings: Settings,
-          updates: dict[str, ImageUpdate]) -> list[Candidate]:
+          updates: dict[str, ImageUpdate], running_kernel: str = "") -> list[Candidate]:
+    """The fix candidates. ``running_kernel``: the release of the host kernel, e.g. 7.0.0-44-generic; empty: unknown."""
     by_target: dict[str, list[Finding]] = {}
     for finding in findings:
         if finding.fixable:
@@ -43,7 +44,7 @@ def build(targets: list[Target], findings: list[Finding], settings: Settings,
         if not fixable:
             continue
         if target.kind is TargetKind.HOST:
-            result += _host_candidates(target, fixable, settings)
+            result += _host_candidates(target, fixable, settings, running_kernel)
         elif target.image_ref.startswith(settings.docker.aio_image_prefix):
             aio_targets.append(target)
         elif not target.digest_ref:
@@ -66,12 +67,30 @@ def build(targets: list[Target], findings: list[Finding], settings: Settings,
     return result
 
 
-def _host_candidates(target: Target, fixable: list[Finding], settings: Settings) -> list[Candidate]:
+def kernel_version(text: str) -> tuple[int, ...] | None:
+    """The version of a kernel release or package as numbers, e.g. (7, 0, 0, 44) for 7.0.0-44-generic."""
+    match = re.match(r"^(\d+)\.(\d+)\.(\d+)-(\d+)", text)
+    return tuple(int(part) for part in match.groups()) if match is not None else None
+
+
+def _old_kernel(package: str, running: tuple[int, ...] | None) -> bool:
+    """True for a package of a kernel version older than the running kernel."""
+    match = VERSIONED_KERNEL.match(package)
+    version = kernel_version(match.group(1)) if match is not None else None
+    return running is not None and version is not None and version < running
+
+
+def _host_candidates(target: Target, fixable: list[Finding], settings: Settings,
+                     running_kernel: str = "") -> list[Candidate]:
     groups: dict[str, list[Finding]] = {}
     manual: list[Finding] = []
+    old_kernels: list[Finding] = []
+    running = kernel_version(running_kernel)
     for finding in fixable:
         if finding.package_type not in APT_PACKAGE_TYPES or not PACKAGE_NAME.match(finding.package):
             manual.append(finding)
+        elif _old_kernel(finding.package, running):
+            old_kernels.append(finding)
         elif KERNEL.match(finding.package) or VERSIONED_KERNEL.match(finding.package) or REBOOT.match(finding.package):
             groups.setdefault("reboot", []).append(finding)
         elif DOCKER_ENGINE.match(finding.package):
@@ -101,6 +120,23 @@ def _host_candidates(target: Target, fixable: list[Finding], settings: Settings)
             reason=reason,
             default_summary=f"{summary}: {', '.join(packages[:8])}{' …' if len(packages) > 8 else ''}",
             steps=kernel_steps(settings.deployment) if group == "reboot" else (),
+        ))
+    if old_kernels:
+        versions = sorted({m.group(1) for f in old_kernels if (m := VERSIONED_KERNEL.match(f.package)) is not None},
+                          key=lambda v: kernel_version(v) or ())
+        result.append(Candidate(
+            key=f"remove_old_kernels:{target.id}:{_hash(versions)}",
+            kind=FixKind.REMOVE_OLD_KERNELS,
+            target_ids=(target.id,),
+            packages=(),
+            finding_keys=tuple(finding_key(f) for f in old_kernels),
+            risk=max_risk(*(f.risk for f in old_kernels)),
+            impact=Impact.LOW,
+            reason="The packages belong to kernels that do not run. The fix only purges them: no service stops, "
+                   "no reboot is necessary.",
+            default_summary=f"Remove the old kernels of the host: {', '.join(versions)}",
+            facts=(f"The running kernel is {running_kernel}. The findings are in older kernel versions: "
+                   f"{', '.join(versions)}. The fix purges their packages; it installs nothing and needs no reboot.",),
         ))
     if manual:
         packages = tuple(sorted({f.package for f in manual}))

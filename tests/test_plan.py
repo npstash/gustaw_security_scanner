@@ -136,3 +136,15 @@ def test_a_skip_of_the_agent_becomes_a_remark() -> None:
     cands = build([HOST], [f("host", "openssl", "LOW")], settings(), {})
     plan = parse_plan(json.dumps({"fixes": [{"candidate": cands[0].key, "include": False}]}), cands)
     assert plan.fixes[0].remark and plan.fixes[0].reviewed
+
+
+def test_a_kernel_older_than_the_running_one_gets_only_a_removal() -> None:
+    findings = [f("host", "linux-headers-7.0.0-43-generic", "HIGH"), f("host", "linux-image-7.0.0-44-generic", "HIGH"),
+                f("host", "linux-tools-7.0.0-45", "CRITICAL")]
+    cands = build([HOST], findings, settings(), {}, "7.0.0-44-generic")
+    [remove] = [c for c in cands if c.kind is FixKind.REMOVE_OLD_KERNELS]
+    assert remove.impact is Impact.LOW and remove.packages == () and len(remove.finding_keys) == 1
+    assert remove.default_summary == "Remove the old kernels of the host: 7.0.0-43" and not remove.steps
+    [upgrade] = [c for c in cands if c.kind is FixKind.APT_UPGRADE]
+    assert upgrade.impact is Impact.HIGH and len(upgrade.finding_keys) == 2  # the running and the newer kernel
+    assert [c.kind for c in build([HOST], findings, settings(), {})] == [FixKind.APT_UPGRADE]  # unknown: no removal

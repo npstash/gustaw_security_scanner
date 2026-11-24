@@ -102,7 +102,7 @@ runs one scan now. `scan --dry-run` runs one dry run (see "Dry run").
 
 | Impact | Meaning | Fix kinds |
 | --- | --- | --- |
-| low | Automatic, no interruption of a service | `apt_upgrade` of host packages |
+| low | Automatic, no interruption of a service | `apt_upgrade` of host packages; `remove_old_kernels` |
 | medium | Automatic after an approval; a service stops for a time | `apt_upgrade` of the Docker engine, `pull_recreate`, `aio_update` |
 | high | A reboot or a manual step is necessary | `apt_upgrade` of the kernel, `libc6`, `systemd` or `dbus`; `manual` |
 
@@ -119,6 +119,7 @@ checked values: package names, or the Compose labels of the current containers o
 | --- | --- |
 | `apt_upgrade` | `apt-get update`, then `apt-get install --only-upgrade` of the packages, on the host. `NEEDRESTART_MODE=l`: no service restarts. A kernel fix then removes the old kernels. It reports if a reboot is necessary |
 | `pull_recreate` | `docker compose pull` and `docker compose up -d --no-deps` of the services of the image, on the host. Only if the registry rebuilt the same tag, and the new image fixes findings |
+| `remove_old_kernels` | Purge the packages of each kernel version that is not running and is not the newest installed one, on the host. For findings only in kernels older than the running kernel. It installs nothing and needs no reboot |
 | `rebuild` | `deploy.sh --pull` of the deployment project, on the host, as the user of the service: a local image with a new base image. Not for the image of this service |
 | `aio_update` | `/daily-backup.sh` of the Nextcloud AIO mastercontainer with `AUTOMATIC_UPDATES=1` |
 | `manual` | No command. The message gives the exact steps: a newer patch tag, an upgrade that needs a decision, new library pins of a local image, or a reboot |
@@ -132,6 +133,9 @@ checked values: package names, or the Compose labels of the current containers o
   `linux-headers-generic` and `linux-tools-generic`.
 - After the upgrade, a kernel fix purges the packages of each kernel version that is not running and is not the
   newest installed one. It purges no other package. The reboot stays manual.
+- The service reads the running kernel of the host with `uname -r` in its own container: a container shares the
+  kernel of the host. A finding in a kernel older than the running one goes to `remove_old_kernels`, not to the
+  kernel upgrade.
 - A `pull_recreate` or `aio_update` fix that is done is not proposed again for the same image.
 - A fix that waits for an approval or for a person is not proposed again. Its post stays.
 

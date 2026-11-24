@@ -85,3 +85,5 @@
 - 20261124-01 Nestor 6814d3c7cd98 limits.approve and limits.manual, 20 each by default, limit the fixes that wait at a time; a scan posts the most severe new fixes first, and the others wait for a later scan without a post
 - 20261124-02 Nestor 6814d3c7cd98 The summary lists each fix that waits for an approval or a person, with its risk and its header as a link to its post
 - 20261124-03 Opus-5.5 6814d3c7cd98 The service posts the summary first and edits it with the links after the fix posts; without a site URL the summary has no links
+- 20261124-04 Nestor 0844138b41c7 Findings only in kernels older than the running kernel get the fix remove_old_kernels: it purges the old kernels, has impact low and runs automatically
+- 20261124-05 Opus-5.5 0844138b41c7 The service reads the running kernel of the host from its own container; without a known version, each kernel finding goes to the kernel upgrade

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import logging
 import os
+import platform
 import secrets
 import shutil
 import threading
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -33,7 +35,10 @@ REPEAT_AFTER_DONE = (FixKind.PULL_RECREATE, FixKind.AIO_UPDATE)
 
 class Pipeline:
     def __init__(self, runner: CommandRunner, settings: Settings, folders: Folders, store: Store, poster: Poster,
-                 planner: Planner, executor: Executor, lock: HostLock, registry: Registry) -> None:
+                 planner: Planner, executor: Executor, lock: HostLock, registry: Registry,
+                 running_kernel: Callable[[], str] = platform.release) -> None:
+        """``running_kernel`` gives the release of the host kernel: a container shares the kernel of the host."""
+        self._running_kernel = running_kernel
         self._runner = runner
         self._settings = settings
         self._folders = folders
@@ -68,7 +73,7 @@ class Pipeline:
             targets, findings, failed, scanned = self._scan(run_id)
             targets = annotate(targets, self._runner, self._settings.exposure)
             updates = self._upstream(targets, findings)
-        candidates = build(targets, findings, self._settings, updates)
+        candidates = build(targets, findings, self._settings, updates, self._running_kernel())
         summary = Summary(run_id=run_id, dry_run=dry, scanned=len(scanned),
                           failed=[f.split(":", 1)[0] for f in failed])
         summary.waiting_upstream = sum(1 for c in candidates if c.kind is FixKind.WAITING)

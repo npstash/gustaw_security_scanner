@@ -26,8 +26,8 @@ def agent_reply(text: str) -> str:
     return json.dumps({"fixes": fixes})
 
 
-def make(tmp_path: Path, agent_ok: bool = True, dry: bool = True,
-         poster: FakePoster | None = None) -> tuple[Pipeline, Store, FakePoster, FakeRunner]:
+def make(tmp_path: Path, agent_ok: bool = True, dry: bool = True, poster: FakePoster | None = None,
+         running_kernel: str = "") -> tuple[Pipeline, Store, FakePoster, FakeRunner]:
     """A pipeline with test doubles. A second pipeline with the same tmp_path and poster shares the state."""
     runner = FakeRunner()
     docker_inventory(runner, [container("ollama", "sha256:1", "ollama/ollama", "ollama", "ollama")],
@@ -49,7 +49,8 @@ def make(tmp_path: Path, agent_ok: bool = True, dry: bool = True,
     store = Store(folders.data / "state.db")
     poster = poster or FakePoster()
     pipeline = Pipeline(runner, conf, folders, store, poster, Planner(asker), Executor(runner, conf.docker),
-                        HostLock(tmp_path / "host.lock"), FakeRegistry("sha256:" + "2" * 64))
+                        HostLock(tmp_path / "host.lock"), FakeRegistry("sha256:" + "2" * 64),
+                        lambda: running_kernel)
     return pipeline, store, poster, runner
 
 
@@ -305,3 +306,19 @@ def test_the_limit_keeps_the_most_severe_new_fixes(tmp_path: Path) -> None:
     click(store, poster, pipeline, "ignore", waiting[0].id)
     pipeline.run()                                         # room again: the scan posts the other fix
     assert [a.kind for a in store.by_status(ActionStatus.AWAITING)] == [FixKind.PULL_RECREATE]
+
+
+def test_the_old_kernels_are_removed_automatically_without_a_reboot(tmp_path: Path) -> None:
+    pipeline, store, poster, runner = make(tmp_path, dry=False, running_kernel="7.0.0-44-generic")
+    old = trivy_report(("CVE-7", "linux-headers-7.0.0-43-generic", "7.0.0-43.43", "7.0.0-44.44", "HIGH"),
+                       ("CVE-7", "linux-modules-7.0.0-43-generic", "7.0.0-43.43", "7.0.0-44.44", "HIGH"))
+    runner.rules.insert(0, (["docker", "run", "--rm", "--read-only"],
+                            lambda argv, stdin: CommandResult(tuple(argv), 0, old if "rootfs" in argv else
+                                                              json.dumps({"Results": []}), "")))
+    pipeline.run()
+    [fix] = store.by_status(ActionStatus.DONE)
+    assert fix.kind is FixKind.REMOVE_OLD_KERNELS and fix.summary.startswith("fix remove_old_kernels")
+    assert len(fix.finding_keys) == 2 and not store.by_status(ActionStatus.AWAITING)
+    [purge] = [call for call in runner.calls if "sh" in call]
+    assert "apt-get purge" in purge[-1] and not any("install" in call for call in runner.calls)
+    assert "Automatic (runs now): 🟠 1 high" in str(poster.messages[0]["text"])
