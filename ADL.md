@@ -119,3 +119,4 @@
 - 20261128-24 Opus-5.5 082f56729dae The manual fix of the Nextcloud AIO update has the impact high and the key manual:aio_update:<hash of the new digests>; the fix kind aio_update stays for the fixes of earlier runs and has no command
 - 20261128-25 Opus-5.5 082f56729dae A request that hostops refuses or cannot do is a failed scan target or a failed fix step with the error of hostops; it stops no run
 - 20261128-26 Nestor 082f56729dae Remove the fix kind aio_update; the first open of state.db by the new version deletes the old aio_update fixes once, in a transaction
+- 20261128-27 Nestor 6b18f9f1643e The image build installs ca-certificates from the live archive first and stops when the apt snapshot cannot be read
