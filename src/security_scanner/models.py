@@ -138,8 +138,7 @@ class FixKind(Enum):
 
     APT_UPGRADE = "apt_upgrade"  # upgrade installed packages of the host
     PULL_RECREATE = "pull_recreate"  # pull the image tag again and create its Compose services again
-    AIO_UPDATE = "aio_update"  # the update procedure of the Nextcloud AIO mastercontainer
-    REMOVE_OLD_KERNELS = "remove_old_kernels"  # purge the kernel versions that are not running and not the newest
+    REMOVE_OLD_KERNELS = "remove_old_kernels"  # apt-get autoremove --purge: the removable packages, old kernels included
     MANUAL = "manual"  # no command: a person does the steps
     WAITING = "waiting"  # no fix is available upstream yet; nothing to do
 

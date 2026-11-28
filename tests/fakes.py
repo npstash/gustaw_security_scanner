@@ -5,7 +5,8 @@ import json
 from dataclasses import replace
 from collections.abc import Callable
 
-from security_scanner.config import Settings, parse
+from security_scanner.config import Folders, Settings, parse
+from security_scanner.docker_cli import DockerCliHost
 from security_scanner.mattermost import Poster
 from security_scanner.planner import Asker, PlanError
 from security_scanner.registry import ImageName, Registry
@@ -150,6 +151,11 @@ def docker_inventory(runner: FakeRunner, containers: list[dict[str, object]],
     runner.on(["docker", "ps"], "\n".join(f"id{i}" for i in range(len(containers))))
     runner.on(["docker", "container", "inspect"], json.dumps(containers))
     runner.on(["docker", "image", "inspect"], json.dumps(images))
+
+
+def cli_host(runner: FakeRunner, folders: Folders) -> DockerCliHost:
+    """The Docker CLI implementation of the host access on the fake runner, as UID 1000."""
+    return DockerCliHost(runner, "security_scanner:latest", folders.cache, folders.host_cache, uid=1000, gid=1000)
 
 
 class FakeRegistry(Registry):

@@ -20,13 +20,14 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class Folders:
-    """The folders of the process, and the host folder of the cache for the Trivy container."""
+    """The folders of the process, and the host folders for the Trivy container."""
 
     config: Path
     data: Path
     state: Path
     cache: Path
-    host_cache: str  # the same folder as `cache`, as a path on the host
+    host_cache: str  # the same folder as `cache`, as a path on the host: the image tar files of the Docker CLI
+    trivy_cache: str  # the host folder of the Trivy cache; the scanner container does not mount it
 
     @staticmethod
     def from_env(env: dict[str, str]) -> Folders:
@@ -42,6 +43,7 @@ class Folders:
             state=xdg("XDG_STATE_HOME", ".local/state"),
             cache=cache,
             host_cache=env.get("SECURITY_SCANNER_HOST_CACHE_DIR", str(cache)),
+            trivy_cache=env.get("SECURITY_SCANNER_TRIVY_CACHE_DIR", f"{cache}-trivy"),
         )
 
 
@@ -96,9 +98,12 @@ class MattermostSettings:
 
 @dataclass(frozen=True)
 class DockerSettings:
-    self_image: str  # the image of this service; it also runs the host commands with nsenter
-    aio_mastercontainer: str
+    """Docker and the host: hostops if `hostops` gives its socket, else the Docker CLI with the Docker socket."""
+
+    self_image: str  # the image of this service; without hostops, it runs the host commands with nsenter
+    aio_mastercontainer: str  # the manual steps of the Nextcloud AIO update name it
     aio_image_prefix: str
+    hostops: str = ""  # the socket of hostops, e.g. /run/gustaw/hostops.sock; empty: the Docker CLI
 
 
 @dataclass(frozen=True)
@@ -251,6 +256,7 @@ def parse(raw: object) -> Settings:
                                            "docker.aio_mastercontainer"),
                 aio_image_prefix=as_str(docker.get("aio_image_prefix", "ghcr.io/nextcloud-releases/"),
                                         "docker.aio_image_prefix"),
+                hostops=as_str(docker.get("hostops", ""), "docker.hostops"),
             ),
             deployment=DeploymentSettings(
                 workspace_folder=as_str(deployment.get("workspace_folder"), "deployment.workspace_folder"),
@@ -269,6 +275,8 @@ def parse(raw: object) -> Settings:
         raise ConfigError(str(exc)) from exc
     default = as_str(pl.get("model"), "planner.model")
     settings = replace(settings, planner=settings.planner.choose(default))
+    if settings.docker.hostops and not _PATH.match(settings.docker.hostops):
+        raise ConfigError(f"docker.hostops: not a valid absolute path: {settings.docker.hostops!r}")
     if not _PATH.match(settings.deployment.host_clone):
         raise ConfigError(f"deployment: not a valid absolute path: {settings.deployment.host_clone!r}")
     if not _DIGEST.search(settings.trivy.image):

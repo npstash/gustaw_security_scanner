@@ -18,7 +18,11 @@ def deploy_folder(target: Target) -> str:
 
 
 def _check(target: Target) -> str:
-    names = " ".join(f"--filter name=^{c}$" for c in target.containers)
+    return _check_names(target.containers)
+
+
+def _check_names(containers: tuple[str, ...]) -> str:
+    names = " ".join(f"--filter name=^{c}$" for c in containers)
     return f"Check: `docker ps {names} --format '{{{{.Names}}}} {{{{.Image}}}} {{{{.Status}}}}'` shows each container Up."
 
 
@@ -84,6 +88,20 @@ def kernel_steps(d: DeploymentSettings) -> tuple[str, ...]:
         "Approve the fix: it installs the new kernel packages.",
         f"Reboot {d.host_name} at a quiet time: `sudo systemctl reboot`. Each service stops until the boot ends.",
         "Check after the boot: `uname -r` shows the new kernel version, and `docker ps` shows each container Up.",
+    )
+
+
+def aio_steps(targets: list[Target], mastercontainer: str, d: DeploymentSettings) -> tuple[str, ...]:
+    """The Nextcloud AIO update is manual: in the AIO interface, or automatic by AIO with its daily backup."""
+    containers = tuple(sorted({c for t in targets for c in t.containers}))
+    return (
+        f"Open the Nextcloud AIO interface of {d.host_name}. The mastercontainer `{mastercontainer}` serves it, by "
+        f"default on port 8080 of the host.",
+        "If the interface offers a new version of the mastercontainer, update it first. Then click \"Stop "
+        "containers\", then \"Start and update containers\". The Nextcloud containers stop for a time.",
+        "Or let AIO do it: with automatic updates in its daily backup, AIO updates the containers at the time of "
+        "the backup. Then mark this fix done after the next backup.",
+        _check_names(containers),
     )
 
 

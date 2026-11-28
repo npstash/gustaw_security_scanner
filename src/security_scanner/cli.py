@@ -21,7 +21,10 @@ from types import FrameType
 
 from . import dependencies, secrets_proxy
 from .config import ConfigError, Folders, Settings, environment, load
+from .docker_cli import DockerCliHost
 from .executor import Executor
+from .host import HostAccess
+from .hostops import HostopsHost
 from .lock import HostLock
 from .mattermost import ApiPoster, PostError
 from .pipeline import Pipeline
@@ -49,14 +52,23 @@ def _build(settings: Settings, folders: Folders) -> tuple[Store, Pipeline, ApiPo
     secrets = secrets_proxy.open_secrets(settings.credentials, lambda name: dependencies.find(name, PROJECT))
     mm = settings.mattermost
     poster = ApiPoster(mm.base_url, secrets.get_secret(mm.token_secret), mm.channel)
-    runner = SubprocessRunner()
+    host = host_access(settings, folders)
     store = Store(folders.data / "state.db")
-    pipeline = Pipeline(runner, settings, folders, store, poster,
+    pipeline = Pipeline(host, settings, folders, store, poster,
                         Planner(BrokerAsker(settings.planner, secrets.get_secret("broker_username"),
                                             secrets.get_secret("broker_password")), settings.planner.batch),
-                        Executor(runner, settings.docker),
+                        Executor(host),
                         HostLock(folders.data / "host.lock"), HttpRegistry())
     return store, pipeline, poster
+
+
+def host_access(settings: Settings, folders: Folders) -> HostAccess:
+    """hostops if docker.hostops gives its socket, else the Docker CLI with the Docker socket."""
+    if settings.docker.hostops:
+        log.info("host access: hostops at %s", settings.docker.hostops)
+        return HostopsHost(settings.docker.hostops)
+    log.info("host access: the Docker CLI")
+    return DockerCliHost(SubprocessRunner(), settings.docker.self_image, folders.cache, folders.host_cache)
 
 
 def main(argv: list[str] | None = None) -> int:

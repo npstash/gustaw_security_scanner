@@ -16,7 +16,7 @@ One run does these steps:
 2. **Collect.** The Trivy reports go to `results/<run>/` of the data folder. `targets.tsv` lists the targets.
    A run deletes the reports of the earlier runs. The state database keeps the actions.
 3. **Exposure.** The published ports of each container, and the public host names of the reverse proxy (the
-   Caddyfile), tell how each target is reachable. They are facts for the plan.
+   Caddyfile of `exposure.caddy_container`), tell how each target is reachable. They are facts for the plan.
 4. **Upstream.** For each registry image with fixes, the service asks the registry: is the same tag rebuilt, is
    there a newer tag? Trivy scans the new image. Only an image that fixes findings gives a fix. See "Upstream".
 5. **Candidates.** The rules in [candidates.py](src/security_scanner/candidates.py) make the fix candidates from the
@@ -105,8 +105,8 @@ runs one scan now. `scan --dry-run` runs one dry run (see "Dry run").
 | Impact | Meaning | Fix kinds |
 | --- | --- | --- |
 | low | Automatic, no interruption of a service | `apt_upgrade` of host packages; `remove_old_kernels` |
-| medium | Automatic after an approval; a service stops for a time | `apt_upgrade` of the Docker engine, `pull_recreate`, `aio_update` |
-| high | A reboot or a manual step is necessary | `apt_upgrade` of the kernel, `libc6`, `systemd` or `dbus`; `manual` |
+| medium | Automatic after an approval; a service stops for a time | `apt_upgrade` of the Docker engine, `pull_recreate` |
+| high | A reboot or a manual step is necessary | `apt_upgrade` of the kernel, `libc6`, `systemd` or `dbus`; `manual`, the Nextcloud AIO update included |
 
 - The agent can raise the risk and the impact of a candidate. It cannot lower them.
 - The matrix puts a finding without a fixed version into the column `no fix`. It puts a finding that no fix covers
@@ -115,19 +115,17 @@ runs one scan now. `scan --dry-run` runs one dry run (see "Dry run").
 ## Fix kinds
 
 [executor.py](src/security_scanner/executor.py) has one command template for each kind. The action gives only
-checked values: package names, or the Compose labels of the current containers of the image.
+checked values: package names, or the Compose labels of the current containers of the image. The host access runs
+the commands (see "Docker and the host").
 
 | Kind | Commands |
 | --- | --- |
-| `apt_upgrade` | `apt-get update`, then `apt-get install --only-upgrade` of the packages, on the host. `NEEDRESTART_MODE=l`: no service restarts. A kernel fix then removes the old kernels. It reports if a reboot is necessary |
-| `pull_recreate` | `docker compose pull` and `docker compose up -d --no-deps` of the services of the image, on the host. Only if the registry rebuilt the same tag, and the new image fixes findings |
-| `remove_old_kernels` | Purge the packages of each kernel version that is not running and is not the newest installed one, on the host. For findings only in kernels older than the running kernel. It installs nothing and needs no reboot |
-| `aio_update` | `/daily-backup.sh` of the Nextcloud AIO mastercontainer with `AUTOMATIC_UPDATES=1`. Only if the registry has a newer image of an AIO container that fixes findings; else the AIO images wait for an upstream fix |
-| `manual` | No command. The message gives the exact steps: a newer patch tag, an upgrade that needs a decision, a newer apt snapshot or new library pins of a local image, or a reboot |
+| `apt_upgrade` | `apt-get update`, then `apt-get install --only-upgrade` of the packages, on the host. A kernel fix then runs `apt-get autoremove --purge`. It reports if a reboot is necessary |
+| `pull_recreate` | `docker compose pull` and `docker compose up` of the services of the image, on the host. Only if the registry rebuilt the same tag, and the new image fixes findings |
+| `remove_old_kernels` | `apt-get autoremove --purge -y` on the host: it removes each package that apt marks as removable, the old kernels included. For findings only in kernels older than the running kernel. It installs nothing and needs no reboot |
+| `manual` | No command. The message gives the exact steps: a newer patch tag, an upgrade that needs a decision, a newer apt snapshot or new library pins of a local image, a reboot, or the Nextcloud AIO update |
 | `waiting` | No command, no message. The registry has no image that fixes the findings yet. The summary counts it |
 
-- The host commands run in a short-lived privileged container of this image, with `nsenter` into the namespaces
-  of the host.
 - A dry fix runs no command (see "Dry run").
 - A local image pins its base image with a digest and its OS packages with an apt snapshot in its `Dockerfile`. For
   fixed OS packages, its fix is manual: set `APT_SNAPSHOT` to the time of the scan, commit, and deploy.
@@ -135,20 +133,24 @@ checked values: package names, or the Compose labels of the current containers o
 - A package of one kernel version, e.g. `linux-headers-7.0.0-43-generic`, never gets a newer version. A kernel fix
   upgrades the kernel meta packages of its flavour instead: `linux-generic`, `linux-image-generic`,
   `linux-headers-generic` and `linux-tools-generic`.
-- After the upgrade, a kernel fix purges the packages of each kernel version that is not running and is not the
-  newest installed one. It purges no other package. The reboot stays manual.
+- After the upgrade, a kernel fix runs `apt-get autoremove --purge`. apt keeps the running kernel and the newest
+  kernels. The reboot stays manual.
 - The service reads the running kernel of the host with `uname -r` in its own container: a container shares the
   kernel of the host. A finding in a kernel older than the running one goes to `remove_old_kernels`, not to the
   kernel upgrade.
-- A `pull_recreate` or `aio_update` fix that is done is not proposed again for the same image.
+- A `pull_recreate` or `remove_old_kernels` fix that is done is not proposed again with the same key. apt can keep a
+  kernel that the scan found: then its findings stay, and the fix does not repeat.
 - A fix that waits for an approval or for a person is not proposed again. Its post stays.
+- Nextcloud AIO: if the registry has a newer image of an AIO container that fixes findings, the fix is `manual`. Its
+  steps: update in the AIO interface ("Stop containers", then "Start and update containers"), or let AIO update the
+  containers in its daily backup. The findings of the AIO images stay in the scan.
 
 ## Upstream
 
 For an image from a registry, with fixable findings, Nextcloud AIO included:
 
 1. The digest of the same tag in the registry differs from the local one: Trivy scans the new digest. If it fixes
-   findings, the fix is `pull_recreate`.
+   findings, the fix is `pull_recreate`. For a Nextcloud AIO image, the fix is the manual AIO update.
 2. A newer patch tag of the same form exists, e.g. `2.11.10-alpine` for `2.11.9-alpine`: Trivy scans it. If it fixes
    findings, the fix is `manual`, with the edit of the tag in the deployment project.
 3. Only a newer minor or major version exists: the fix is `manual`, and its first step is a decision.
@@ -183,15 +185,56 @@ this certificate. The deployment project gives the file.
 - The client library of the Agent Broker is a dependency: `update.sh` copies it from the clone of
   `gustaw_agent_broker` into the image. The login of the broker comes from the vault.
 
+## Docker and the host
+
+`docker.hostops` of the configuration selects the host access:
+
+- With `docker.hostops`, the service uses the host operation service `hostops` of the host (project
+  `gustaw_vaultkeeper`), at the socket that the setting gives, e.g. `/run/gustaw/hostops.sock`. The container has no
+  Docker socket, no `nsenter` and no privileged container. `hostops` writes an audit line for each request.
+- Without it, the service uses the Docker CLI and the Docker socket of `compose.docker-socket.yaml`. The host commands
+  of the fixes run in a short-lived privileged container of `docker.self_image`, with `nsenter` into the namespaces of
+  the host.
+
+| Use | hostops | Docker CLI |
+| --- | --- | --- |
+| Inventory | `list-containers`, `list-images` | `docker ps`, `docker container inspect`, `docker image inspect` |
+| Trivy | `run-container` | `docker run`; `docker image save` for a local image |
+| Exposure | `read-container-file` | `docker exec <container> cat <file>` |
+| `apt_upgrade` | `upgrade-packages`; for a kernel fix also `autoremove-packages` | `apt-get` with `nsenter` |
+| `remove_old_kernels` | `autoremove-packages` | `apt-get autoremove --purge` with `nsenter` |
+| `pull_recreate` | `update-compose-services` | `docker compose pull`, `docker compose up -d --no-deps` with `nsenter` |
+
+[hostops-grants.yaml](hostops-grants.yaml) has the grants that do not depend on the host. The deployment project
+grants `read-container-file` of the Caddyfile in `hostops-grants.override.yaml`. `prepare.sh` selects `hostops` when
+that override file exists beside the override file of `--override`.
+
+With `hostops`, these items differ:
+
+- The list of the containers gives the reference of a container only while the reference names the image of the
+  container. Else the inventory takes the first tag of the image, else its digest reference, else its ID.
+- `update-compose-services` runs `docker compose up --detach` without `--no-deps`.
+- `upgrade-packages` and `autoremove-packages` use the apt options of `hostops`. They set no lock timeout of `dpkg`
+  and no `NEEDRESTART_MODE`. A fix can fail while another apt process holds the lock.
+- A Trivy container has the limits of `run-container`: memory, CPUs, processes and 3600 s.
+- Known limit: the current `hostops` refuses each mount source that contains the Docker socket or `/run/gustaw`
+  (DESIGN 6.1.3 of `gustaw_vaultkeeper`). The source `/` contains them. Thus the host scan fails with `not-granted`,
+  and the summary names the host as a failed target. The image scans and the fixes are not affected.
+
 ## Trivy
 
-- Trivy runs in its own container, as the user of the service, with `--read-only`, `--cap-drop ALL` and no
-  Docker socket.
-- Host: Trivy scans the root file system of the host, mounted read-only at `/host` without the mounts below it. Empty tmpfs mounts hide each path of
-  `trivy.hidden_paths`, e.g. `/home` and `/mnt`. These paths hold secrets, data drives, or the data of the containers.
+- Trivy runs in its own container, as the user of the service, with a read-only rootfs, no capabilities and no
+  Docker socket. Its network is `bridge`.
+- Host: Trivy scans the root file system of the host, mounted read-only at `/host` without the mounts below it.
+  Empty tmpfs mounts hide each path of `trivy.hidden_paths`, e.g. `/home` and `/mnt`. These paths hold secrets, data
+  drives, or the data of the containers.
 - An image with a registry digest: Trivy reads it from the registry by its digest.
-- A local image: the service writes it with `docker image save` into the cache folder. Trivy reads the tar
-  file. The service deletes the file after the scan.
+- A local image: Trivy reads it as a tar file at `/images/<target>.tar`. With `hostops`, the mount source
+  `image:<id>` gives the file. With the Docker CLI, the service writes it with `docker image save` into its cache
+  folder and deletes it after the scan.
+- The Trivy cache is the host folder `${HOST_CACHE_HOME}/gustaw/security_scanner-trivy`. The scanner container does
+  not mount it: `run-container` refuses a mount source that a container can write. `prepare.sh` makes it as the
+  process user. `SECURITY_SCANNER_TRIVY_CACHE_DIR` of `compose.yaml` gives its host path to the service.
 - Pin `trivy.image` with its digest. Before a change of the version, check the signature:
 
   ```
@@ -204,32 +247,57 @@ this certificate. The deployment project gives the file.
 
 ## Security
 
-- The service has the Docker socket. This gives root on the host. The fixes need it: an apt upgrade on the host, and
-  new containers.
+- With `hostops`, the container has no Docker socket. The grants of `hostops` limit what the service can do on the
+  host. The grant of `run-container` can run any code of the Trivy image with its mounts: the root file system of
+  the host (read-only) and the Trivy cache.
+- Without `hostops`, the service has the Docker socket. This gives root on the host.
+- The container has a read-only rootfs and `no-new-privileges`.
 - The agent produces data, not commands. The service checks each value against the candidates.
 - The agent has only web tools. A prompt injection in a CVE text could make it send data of the request to a web
   site: the package versions and the exposure of the host.
 - The approval listener has no port on the host. It is in the Docker network of Mattermost. It accepts a click only
   with the token of the action and from a user of `approvers`. Mattermost does not show the token to the users.
-- The service posts as the bot of `mattermost.token_secret`, through the REST API. It reads the access token from the
-  vault. It never writes the token into a log or a message. Without the token, the service does not start.
+- The service posts as the bot of `mattermost.token_secret`, through the REST API. It reads the access token from
+  vaultkeeper or the vault (`credentials`). It never writes the token into a log or a message. Without the token,
+  the service does not start.
 
 ## Configuration
 
 [config/config.example.yaml](config/config.example.yaml) has each setting. The deployed copy is
-`${HOST_CONFIG_HOME}/gustaw/security_scanner/config.yaml`.
+`${HOST_CONFIG_HOME}/gustaw/security_scanner/config.yaml`. The configuration of the deployment project gives the
+vault entries of the secrets.
+
+- `credentials.vault` and `credentials.vaultkeeper`: the secrets come from the credential service `vaultkeeper` of
+  the host. The deployment project grants each vault entry in `vaultkeeper-grants.override.yaml`. The container has
+  no vault and no vault tool.
+- `docker.hostops`: see "Docker and the host".
+
+## Deployment
+
+- Service user: `SERVICE_USER` of `config/service.env` beside the override file of `--override`. The process then runs
+  as this user, and the host folders are its XDG folders. `prepare.sh` makes them with `sudo -u`. The deploy folder
+  stays in the home of the user that deploys.
+- `prepare.sh` copies `hostops-grants.yaml` of the project and each `*-grants.override.yaml` beside the override file
+  into the deploy folder. It replaces each `${NAME}` with its value in `.env`.
+- A host with `hostops` and `vaultkeeper` mounts `/run/gustaw` read-only at `/run/gustaw` in its `compose.override.yaml`.
 
 ## Mounts
 
 | Host folder | Container folder | Content |
 | --- | --- | --- |
 | tmpfs, owner `HOST_UID` | `security_scanner:/home/gustaw/security_scanner` | `HOME` |
-| `${DOCKER_SOCKET}` | `security_scanner:/var/run/docker.sock` | The Docker socket |
-| `${HOST_CONFIG_HOME}/gustaw/security_scanner` (read-only) | `.config/gustaw/security_scanner` below `HOME` | `config.yaml` |
+| tmpfs, owner `HOST_UID` | `security_scanner:/tmp` | Temporary files |
+| `${HOST_CONFIG_HOME}/gustaw/security_scanner` (read-only) | `.config/gustaw/security_scanner` below `HOME` | `config.yaml`, the certificate of the Agent Broker |
 | `${HOST_DATA_HOME}/gustaw/security_scanner` | `.local/share/gustaw/security_scanner` below `HOME` | `state.db`, `results/` |
 | `${HOST_STATE_HOME}/gustaw/security_scanner` | `.local/state/gustaw/security_scanner` below `HOME` | `security_scanner.log` |
-| `${HOST_CACHE_HOME}/gustaw/security_scanner` | `.cache/gustaw/security_scanner` below `HOME` | `trivy/`, `images/` |
 | `/etc/localtime` (read-only) | `security_scanner:/etc/localtime` | The time zone of `schedule` |
+| `/run/gustaw` (read-only), from `compose.override.yaml` of the host | `security_scanner:/run/gustaw` | The sockets of `vaultkeeper` and `hostops` |
+| `${DOCKER_SOCKET}`, only without `hostops` | `security_scanner:/var/run/docker.sock` | The Docker socket |
+| `${HOST_CACHE_HOME}/gustaw/security_scanner`, only without `hostops` | `.cache/gustaw/security_scanner` below `HOME` | `images/`: the image tar files of a scan |
+
+The Trivy container mounts `${HOST_CACHE_HOME}/gustaw/security_scanner-trivy` at `/home/trivy/.cache/trivy`.
+
+At the first start of this version, the service deletes the fixes of the old kind `aio_update` from `state.db`, once.
 
 ## Commands
 
@@ -238,5 +306,5 @@ this certificate. The deployment project gives the file.
 | Tests | `./run.sh test` |
 | Build and start | `update.sh` of the clone, through `deploy.sh` of the deployment project |
 | Check the configuration and the secret | `docker compose run --rm security_scanner check` in the deploy folder |
-| One scan now | `docker exec -d security_scanner python -m security_scanner scan` |
+| One scan now | `docker exec -d security_scanner python -m security_scanner scan`; the log shows the run |
 | Log | `${HOST_STATE_HOME}/gustaw/security_scanner/security_scanner.log` |

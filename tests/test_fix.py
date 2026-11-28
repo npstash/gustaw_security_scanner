@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import threading
 from dataclasses import replace
 from datetime import datetime
@@ -10,11 +9,11 @@ from pathlib import Path
 
 import pytest
 import yaml
-from fakes import FakePoster, FakeRunner, container, docker_inventory, settings
+from fakes import FakePoster, FakeRunner, cli_host, container, docker_inventory, settings
 
 from security_scanner.approvals import Approvals
-from security_scanner.config import ConfigError, parse
-from security_scanner.executor import REMOVE_OLD_KERNELS, Executor, FixError
+from security_scanner.config import ConfigError, Folders, parse
+from security_scanner.executor import Executor, FixError
 from security_scanner.fixposts import FixPosts
 from security_scanner.mattermost import ApiPoster
 from security_scanner.models import ActionStatus, FixAction, FixKind, Impact, Risk
@@ -33,67 +32,53 @@ def action(kind: FixKind = FixKind.APT_UPGRADE, packages: tuple[str, ...] = ("op
                      dry=dry)
 
 
+def executor(runner: FakeRunner | None = None) -> Executor:
+    folders = Folders(Path("/c"), Path("/d"), Path("/s"), Path("/k"), "/hc", "/hc-trivy")
+    return Executor(cli_host(runner or FakeRunner(), folders))
+
+
 def test_apt_fix_runs_only_apt_in_the_host_namespaces() -> None:
-    executor = Executor(FakeRunner(), settings().docker)
-    steps = executor.steps(action(), [])
-    install = list(steps[1].argv)
+    runner = FakeRunner()
+    runner.on(["docker", "run", "--rm", "--privileged"], "")
+    fix = executor(runner)
+    outcome = fix.execute(action(), fix.steps(action(), []))
+    assert outcome.ok, outcome.text
+    install = runner.calls[1]
     assert install[:3] == ["docker", "run", "--rm"] and "--privileged" in install and "--pid=host" in install
     assert install[install.index("--") + 1:][:1] == ["env"]
     assert install[-1] == "openssl" and "--only-upgrade" in install
     assert "NEEDRESTART_MODE=l" in install
+    assert outcome.text.splitlines()[-1] == "A reboot is necessary."   # test -f /run/reboot-required gave 0
 
 
-def test_a_kernel_fix_removes_the_old_kernels_and_other_apt_fixes_do_not() -> None:
-    executor = Executor(FakeRunner(), settings().docker)
-    kernel = [step.display for step in executor.steps(action(packages=("linux-generic", "linux-image-generic")), [])]
-    assert len(kernel) == 4 and kernel[2].startswith("on host (root): env ") and "sh -c set -eu;" in kernel[2]
+def test_a_kernel_fix_runs_autoremove_and_other_apt_fixes_do_not() -> None:
+    kernel = [step.display for step in executor().steps(action(packages=("linux-generic", "linux-image-generic")), [])]
+    assert len(kernel) == 4 and kernel[2].startswith("on host (root): env ")
+    assert "apt-get autoremove --purge -y" in kernel[2]
     assert kernel[3] == "on host (root): test -f /run/reboot-required"
-    assert len(executor.steps(action(packages=("openssl",)), [])) == 3
+    assert len(executor().steps(action(packages=("openssl",)), [])) == 3
 
 
-def stub(folder: Path, name: str, script: str) -> None:
-    path = folder / name
-    path.write_text("#!/bin/sh\n" + script)
-    path.chmod(0o755)
-
-
-@pytest.mark.parametrize(("running", "removed"), [
-    ("7.0.0-43-generic", "linux-headers-7.0.0-38 linux-image-7.0.0-38-generic linux-modules-7.0.0-38-generic"
-                         " linux-headers-7.0.0-42 linux-image-7.0.0-42-generic"),
-    ("7.0.0-38-generic", "linux-headers-7.0.0-42 linux-image-7.0.0-42-generic"),
-])
-def test_the_old_kernels_are_all_except_the_running_and_the_newest(tmp_path: Path, running: str, removed: str) -> None:
-    installed = ["linux-headers-7.0.0-38", "linux-image-7.0.0-38-generic", "linux-modules-7.0.0-38-generic",
-                 "linux-headers-7.0.0-42", "linux-image-7.0.0-42-generic",
-                 "linux-image-7.0.0-43-generic", "linux-headers-7.0.0-43", "linux-headers-generic",
-                 "linux-image-generic", "linux-libc-dev", "linux-tools-common", "linux-firmware"]
-    lines = "\n".join(f"ii  {name}" for name in installed) + "\nrc  linux-image-7.0.0-50-generic"
-    stub(tmp_path, "dpkg-query", f"printf '%s\\n' '{lines}'\n")
-    stub(tmp_path, "uname", f"echo {running}\n")
-    stub(tmp_path, "apt-get", f'echo "$@" > {tmp_path}/purged\n')
-    result = subprocess.run(["sh", "-c", REMOVE_OLD_KERNELS], env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
-                            capture_output=True, text=True, check=True)
-    assert result.stdout.startswith("Remove: ")
-    purged = (tmp_path / "purged").read_text().split()
-    assert purged[:5] == ["purge", "-y", "-q", "-o", "DPkg::Lock::Timeout=900"]
-    assert " ".join(purged[5:]) == removed
+def test_remove_old_kernels_runs_autoremove() -> None:
+    shown = [step.display for step in executor().steps(action(FixKind.REMOVE_OLD_KERNELS, ()), [])]
+    assert len(shown) == 2 and "apt-get autoremove --purge -y -q" in shown[0] and "purge " not in shown[0][:30]
+    assert shown[1].endswith("test -f /run/reboot-required")
 
 
 def test_apt_fix_refuses_a_bad_package_name() -> None:
-    executor = Executor(FakeRunner(), settings().docker)
     with pytest.raises(FixError):
-        executor.steps(action(packages=("openssl; rm -rf /",)), [])
+        executor().steps(action(packages=("openssl; rm -rf /",)), [])
 
 
 def test_a_dry_fix_runs_no_command() -> None:
     runner = FakeRunner()
-    executor = Executor(runner, settings().docker)
+    fix_executor = executor(runner)
     fix = action(dry=True)
-    steps = executor.prepare(fix)
+    steps = fix_executor.prepare(fix)
     shown = [step.display for step in steps]
     assert shown[0].startswith("on host (root): env DEBIAN_FRONTEND=noninteractive")
     assert not any("nsenter" in line or "--privileged" in line for line in shown)
-    outcome = executor.execute(fix, steps)
+    outcome = fix_executor.execute(fix, steps)
     assert outcome.ok and outcome.text == "none - dry run" and runner.calls == []
 
 
@@ -102,9 +87,9 @@ def test_pull_recreate_uses_the_compose_labels_of_the_current_containers() -> No
     docker_inventory(runner, [container("ollama", "sha256:1", "ollama/ollama", "ollama", "ollama")],
                      [{"Id": "sha256:1", "RepoDigests": ["ollama/ollama@sha256:" + "1" * 64]}])
     runner.on(["docker", "run"], "")
-    executor = Executor(runner, settings().docker)
+    fix_executor = executor(runner)
     fix = action(FixKind.PULL_RECREATE, (), targets=("image-ollama-ollama",))
-    outcome = executor.execute(fix, executor.prepare(fix))
+    outcome = fix_executor.execute(fix, fix_executor.prepare(fix))
     assert outcome.ok, outcome.text
     host_cmds = [c[c.index("--") + 1:] for c in runner.calls if c[:2] == ["docker", "run"]]
     assert host_cmds[0][:4] == ["docker", "compose", "--project-name", "ollama"]
@@ -115,12 +100,13 @@ def test_pull_recreate_stops_if_the_target_is_gone() -> None:
     runner = FakeRunner()
     docker_inventory(runner, [], [])
     with pytest.raises(FixError, match="no Compose container"):
-        Executor(runner, settings().docker).prepare(action(FixKind.PULL_RECREATE, (), targets=("image-gone",)))
+        executor(runner).prepare(action(FixKind.PULL_RECREATE, (), targets=("image-gone",)))
 
 
-def test_manual_fix_has_no_command() -> None:
-    with pytest.raises(FixError):
-        Executor(FakeRunner(), settings().docker).steps(action(FixKind.MANUAL, ()), [])
+def test_manual_and_waiting_fixes_have_no_command() -> None:
+    for kind in (FixKind.MANUAL, FixKind.WAITING):
+        with pytest.raises(FixError, match="has no command"):
+            executor().steps(action(kind, ()), [])
 
 
 ORDER = threading.Lock()

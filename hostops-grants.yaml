@@ -1,0 +1,19 @@
+# The grants of the security scanner at the host operation service hostops (project gustaw_vaultkeeper).
+# prepare.sh replaces each ${NAME} with its value in .env and writes the file into the deploy folder, mode 644.
+# The grants that depend on the host are in hostops-grants.override.yaml of the deployment project, e.g. the
+# Caddyfile of read-container-file.
+# Each run-container entry can run any code with its image, user, network and mounts.
+run-container:
+  - image: aquasec/trivy
+    networks: [bridge]
+    mounts:
+      - {source: "${HOST_CACHE_HOME}/gustaw/security_scanner-trivy", mode: rw}
+      - {source: "image:*", mode: ro}
+      - {source: /, mode: ro}
+    max_timeout_s: 3600
+list-containers: {}
+list-images: {}
+upgrade-packages: {}
+autoremove-packages: {}
+update-compose-services:
+  - {project: "*"}

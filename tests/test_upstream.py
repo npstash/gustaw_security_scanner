@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
-from fakes import FakeAsker, FakeRegistry, FakeRunner, settings, trivy_report
+from fakes import FakeAsker, FakeRegistry, FakeRunner, cli_host, settings, trivy_report
 
 from security_scanner.candidates import build
 from security_scanner.config import Folders
@@ -56,7 +57,7 @@ def test_caddy_sites_and_exposure() -> None:
 
 
 def folders(tmp_path: Path) -> Folders:
-    return Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k", "/hc")
+    return Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k", "/hc", "/hc-trivy")
 
 
 def test_upstream_finds_a_rebuilt_tag_and_a_patch_tag(tmp_path: Path) -> None:
@@ -73,11 +74,12 @@ def test_upstream_finds_a_rebuilt_tag_and_a_patch_tag(tmp_path: Path) -> None:
     findings = [Finding("caddy", "CVE-1", "musl", "alpine", "1", "2", "HIGH"),
                 Finding("caddy", "CVE-2", "ssl", "alpine", "1", "2", "CRITICAL")]
     registry = FakeRegistry(REBUILT, ["2.11.9-alpine", "2.11.10-alpine"], {"2.11.10-alpine": PATCH})
-    checker = UpstreamChecker(registry, TrivyScanner(runner, settings().trivy, folders(tmp_path), uid=1, gid=1))
+    scanner = TrivyScanner(cli_host(runner, folders(tmp_path)), settings().trivy, folders(tmp_path))
+    checker = UpstreamChecker(registry, scanner)
     update = checker.check(target, findings)
     assert update.rebuilt == REBUILT and update.rebuilt_fixes == {("musl", "CVE-1"), ("ssl", "CVE-2")}
     assert update.patch_tag == "2.11.10-alpine" and update.patch_fixes == {("ssl", "CVE-2")}
-    same = UpstreamChecker(FakeRegistry(LOCAL), TrivyScanner(runner, settings().trivy, folders(tmp_path), uid=1, gid=1))
+    same = UpstreamChecker(FakeRegistry(LOCAL), scanner)
     assert same.check(target, findings).rebuilt == ""
 
 
@@ -109,6 +111,34 @@ def test_store_keeps_the_remark_and_counts_done_fixes(tmp_path: Path) -> None:
     stored = store.get("a1")
     assert stored is not None and stored.remark == "r"
     assert store.done_since("2000-01-01", dry=False) == 1 and store.done_since("2000-01-01", dry=True) == 0
+
+
+def _add_aio_row(path: Path, action_id: str, user_version: int) -> None:
+    """Copy the fix a1 as a fix of the old kind aio_update, with a direct write to the database."""
+    db = sqlite3.connect(str(path), isolation_level=None)
+    columns = ", ".join(row[1] for row in db.execute("PRAGMA table_info(actions)").fetchall() if row[1] not in ("id", "kind"))
+    db.execute(f"INSERT INTO actions(id, kind, {columns}) SELECT ?, 'aio_update', {columns} FROM actions WHERE id = 'a1'",
+               (action_id,))
+    db.execute(f"PRAGMA user_version = {user_version}")
+    db.close()
+
+
+def test_old_aio_update_fixes_are_deleted_once(tmp_path: Path) -> None:
+    path = tmp_path / "state.db"
+    store = Store(path)
+    store.start_run("r1", dry=False)
+    store.add_action(FixAction(id="a1", run_id="r1", key="k", kind=FixKind.APT_UPGRADE, target_ids=("host",),
+                               packages=("x",), risk=Risk.LOW, impact=Impact.LOW, summary="s", effect="e",
+                               manual_steps=(), finding_keys=(), status=ActionStatus.DONE))
+    _add_aio_row(path, "old", user_version=0)          # a state.db of the earlier version
+    reopened = Store(path)
+    assert reopened.get("old") is None
+    assert reopened.get("a1") is not None and reopened.last_run_start("r2", dry=False) != ""
+    _add_aio_row(path, "later", user_version=1)        # a later open deletes nothing
+    db = sqlite3.connect(str(path))
+    Store(path)
+    assert db.execute("SELECT kind FROM actions WHERE id = 'later'").fetchone() == ("aio_update",)
+    db.close()
 
 
 def test_the_planner_works_in_batches_and_retries(tmp_path: Path) -> None:

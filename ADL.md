@@ -94,3 +94,28 @@
 - 20261124-10 Nestor 19b49160cb8a There is no rebuild fix kind: a rebuild of a pinned image does not change its packages
 - 20261124-11 Nestor ebd44a51491f The registry check also covers the Nextcloud AIO images; the AIO update is proposed only if a newer AIO image fixes findings
 - 20261128-01 Nestor 6151ddc129fe The planner trusts only the broker certificate of the setting planner.cert_file, which the deployment project gives
+- 20261128-02 Nestor 082f56729dae With credentials.vaultkeeper, the service gets its secrets from the daemon vaultkeeper of the host; the project names no vault entry, the configuration of the deployment project gives the entries, and the container has no vault and no vault tool
+- 20261128-03 Nestor 082f56729dae With docker.hostops, the service reaches Docker and the host only through hostops: the inventory with list-containers and list-images, Trivy with run-container, the exposure with read-container-file, and the fixes with upgrade-packages, autoremove-packages and update-compose-services; there is no Docker socket, no nsenter and no privileged container; the Docker CLI stays for a host without hostops
+- 20261128-04 Nestor 082f56729dae With hostops, Trivy reads a local image from the run-container mount source image:<id>; the scanner writes no image tar file
+- 20261128-05 Nestor 082f56729dae With hostops, the host scan mounts / read-only through run-container and hides each path of trivy.hidden_paths with a tmpfs entry of the request
+- 20261128-06 Nestor 082f56729dae The Trivy cache is the host folder ${HOST_CACHE_HOME}/gustaw/security_scanner-trivy; the scanner container does not mount it, and prepare.sh makes it as the process user
+- 20261128-07 Nestor 082f56729dae Trivy runs as the UID and the GID of the scanner, in the network bridge, with the earlier Trivy arguments
+- 20261128-08 Nestor 082f56729dae pull_recreate runs update-compose-services with the project and the services from the Compose labels of the targets
+- 20261128-09 Nestor 082f56729dae apt_upgrade runs upgrade-packages, which runs apt-get update itself; reboot_required of its result gives the reboot message
+- 20261128-10 Nestor 082f56729dae remove_old_kernels runs autoremove-packages: it removes each package that apt marks as removable, the old kernels included
+- 20261128-11 Nestor 082f56729dae aio_update is no automatic fix any more: the Nextcloud AIO update is manual in the AIO interface, or automatic by AIO; where the scanner proposed it, it posts a manual fix with the steps, and the findings of the AIO images stay
+- 20261128-12 Nestor 082f56729dae The hostops grants of the project are run-container of aquasec/trivy with the network bridge, the Trivy cache read-write, image:* and / read-only and 3600 s, and list-containers, list-images, upgrade-packages, autoremove-packages and update-compose-services of each project; the deployment project grants read-container-file of the Caddyfile
+- 20261128-13 Nestor 082f56729dae The container has a read-only rootfs, a tmpfs /tmp and no-new-privileges; with hostops it has no Docker socket and no group of it, and compose.docker-socket.yaml gives them, with the cache folder of the image tar files, to a host without hostops
+- 20261128-14 Nestor 082f56729dae With a service user in config/service.env beside the override file, the container runs as the service user with its XDG folders; prepare.sh makes them with sudo -u, and the deploy folder stays in the home of the user that deploys
+- 20261128-15 Nestor 082f56729dae prepare.sh copies the grants files of vaultkeeper and hostops into the deploy folder and replaces each ${NAME} with its value in .env
+- 20261128-16 Opus-5.5 082f56729dae prepare.sh selects hostops when hostops-grants.override.yaml exists beside the override file; hostops-grants.yaml of the project does not select it; without hostops, prepare.sh adds compose.docker-socket.yaml through COMPOSE_FILE of .env and deploys no hostops grants
+- 20261128-17 Opus-5.5 082f56729dae The setting docker.hostops gives the socket of hostops; without it, the service uses the Docker CLI
+- 20261128-18 Opus-5.5 082f56729dae Docker and the host have the interface HostAccess with the implementations HostopsHost and DockerCliHost; a fix step is a display text and a call that gives the return code, the output and the report lines
+- 20261128-19 Opus-5.5 082f56729dae Without hostops, remove_old_kernels and the kernel fix also run apt-get autoremove --purge, with the earlier apt options, as with hostops
+- 20261128-20 Opus-5.5 082f56729dae A kernel fix runs autoremove-packages after upgrade-packages; only the last step reports the reboot
+- 20261128-21 Opus-5.5 082f56729dae A done remove_old_kernels fix is not proposed again with the same key, because apt can keep a kernel that the scan found
+- 20261128-22 Opus-5.5 082f56729dae When the list of the containers gives no reference of a container, its reference is the first tag of its image, else the first digest reference, else the image ID
+- 20261128-23 Opus-5.5 082f56729dae A Trivy container has a time limit of 3600 s with both implementations of the host access
+- 20261128-24 Opus-5.5 082f56729dae The manual fix of the Nextcloud AIO update has the impact high and the key manual:aio_update:<hash of the new digests>; the fix kind aio_update stays for the fixes of earlier runs and has no command
+- 20261128-25 Opus-5.5 082f56729dae A request that hostops refuses or cannot do is a failed scan target or a failed fix step with the error of hostops; it stops no run
+- 20261128-26 Nestor 082f56729dae Remove the fix kind aio_update; the first open of state.db by the new version deletes the old aio_update fixes once, in a transaction

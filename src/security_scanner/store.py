@@ -57,6 +57,10 @@ CREATE INDEX IF NOT EXISTS actions_status ON actions(status);
 """
 
 
+SCHEMA_VERSION = 1
+"""The PRAGMA user_version of the current schema. Version 1: no fix of the old kind aio_update."""
+
+
 class StoreError(RuntimeError):
     pass
 
@@ -78,6 +82,21 @@ class Store:
                 raise StoreError(f"{path} has an old schema: delete it, then start again")
             if table == "actions" and "approved_line" not in columns:
                 self._db.execute("ALTER TABLE actions ADD COLUMN approved_line TEXT NOT NULL DEFAULT ''")
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Bring an older state.db to SCHEMA_VERSION, in one transaction. A current state.db stays as it is."""
+        row = self._db.execute("PRAGMA user_version").fetchone()
+        if row is not None and int(row[0]) >= SCHEMA_VERSION:
+            return
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            self._db.execute("DELETE FROM actions WHERE kind = 'aio_update'")
+            self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
 
     def open_by_key(self, key: str, dry: bool) -> FixAction | None:
         """The fix with this key that waits for an approval or for a person, if there is one."""

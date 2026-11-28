@@ -5,7 +5,8 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from fakes import FakeAsker, FakePoster, FakeRegistry, FakeRunner, container, docker_inventory, settings, trivy_report
+from fakes import (FakeAsker, FakePoster, FakeRegistry, FakeRunner, cli_host, container, docker_inventory, settings,
+                   trivy_report)
 
 from security_scanner.approvals import Approvals
 from security_scanner.config import Folders, LimitSettings
@@ -45,10 +46,11 @@ def make(tmp_path: Path, agent_ok: bool = True, dry: bool = True, poster: FakePo
     runner.on(["docker", "run", "--rm", "--privileged"], "")  # a host command of a fix
     asker = FakeAsker(answer=agent_reply) if agent_ok else FakeAsker(*[PlanError("down")] * 10)
     conf = settings(dry=dry)
-    folders = Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k", "/hc")
+    folders = Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k", "/hc", "/hc-trivy")
     store = Store(folders.data / "state.db")
     poster = poster or FakePoster()
-    pipeline = Pipeline(runner, conf, folders, store, poster, Planner(asker), Executor(runner, conf.docker),
+    access = cli_host(runner, folders)
+    pipeline = Pipeline(access, conf, folders, store, poster, Planner(asker), Executor(access),
                         HostLock(tmp_path / "host.lock"), FakeRegistry("sha256:" + "2" * 64),
                         lambda: running_kernel)
     return pipeline, store, poster, runner
@@ -320,8 +322,9 @@ def test_the_old_kernels_are_removed_automatically_without_a_reboot(tmp_path: Pa
     [fix] = store.by_status(ActionStatus.DONE)
     assert fix.kind is FixKind.REMOVE_OLD_KERNELS and fix.summary.startswith("fix remove_old_kernels")
     assert len(fix.finding_keys) == 2 and not store.by_status(ActionStatus.AWAITING)
-    [purge] = [call for call in runner.calls if "sh" in call]
-    assert "apt-get purge" in purge[-1] and not any("install" in call for call in runner.calls)
+    [remove] = [call for call in runner.calls if "autoremove" in call]
+    assert remove[remove.index("apt-get"):][:4] == ["apt-get", "autoremove", "--purge", "-y"]
+    assert not any("install" in call for call in runner.calls)
     assert "Automatic (runs now): 🟠 1 high" in str(poster.messages[0]["text"])
 
 

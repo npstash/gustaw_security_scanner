@@ -1,0 +1,24 @@
+# The security scanner on a host without the host operation service hostops: the Docker socket and its group, and
+# the cache folder for the image tar files of a scan. prepare.sh copies this file into the deploy folder and adds it
+# to COMPOSE_FILE of .env only if the host gives no hostops grants (hostops-grants.override.yaml beside the override
+# file). Docker Compose merges it with compose.yaml.
+# The Docker socket gives root on the host. The fixes need it: see README.md, "Security".
+services:
+  security_scanner:
+    group_add:
+      - "${DOCKER_GID:?run prepare.sh}"
+    environment:
+      # The cache folder as a host path: the Trivy container mounts the image tar files from it.
+      SECURITY_SCANNER_HOST_CACHE_DIR: ${HOST_CACHE_HOME:?run prepare.sh}/gustaw/security_scanner
+    volumes:
+      - type: bind
+        source: ${DOCKER_SOCKET:?run prepare.sh}
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
+      # The image tar files of a scan.
+      - type: bind
+        source: ${HOST_CACHE_HOME:?run prepare.sh}/gustaw/security_scanner
+        target: /home/gustaw/security_scanner/.cache/gustaw/security_scanner
+        bind:
+          create_host_path: false

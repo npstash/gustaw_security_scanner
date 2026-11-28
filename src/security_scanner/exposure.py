@@ -7,7 +7,7 @@ import re
 
 from .config import ExposureSettings
 from .models import Target, TargetKind
-from .runner import CommandRunner
+from .host import HostAccess
 
 log = logging.getLogger(__name__)
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -57,11 +57,11 @@ def describe(target: Target, sites: dict[str, list[str]]) -> str:
     return "; ".join(dict.fromkeys(parts)) or "no published port"
 
 
-def annotate(targets: list[Target], runner: CommandRunner, settings: ExposureSettings) -> list[Target]:
+def annotate(targets: list[Target], host: HostAccess, settings: ExposureSettings) -> list[Target]:
     """The targets with their exposure. Without the Caddyfile, only the ports count."""
     sites: dict[str, list[str]] = {}
     if settings.caddy_container and SAFE_NAME.match(settings.caddy_container):
-        result = runner.run(["docker", "exec", settings.caddy_container, "cat", settings.caddyfile], timeout=60)
+        result = host.read_container_file(settings.caddy_container, settings.caddyfile)
         if result.ok:
             sites = caddy_sites(result.stdout)
         else:

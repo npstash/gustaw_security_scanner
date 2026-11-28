@@ -83,7 +83,10 @@ def test_candidates_follow_the_impact_rules() -> None:
     assert "`cryptography` 1 → 2" in " ".join(libraries.steps) and "projects/gustaw/gustaw_agent_broker" in " ".join(
         libraries.steps)
     assert any(c.key.startswith("manual:scanner:snapshot:") for c in cands)
-    assert by_target[("aio1", FixKind.AIO_UPDATE)].target_ids == ("aio1",)
+    aio = by_target[("aio1", FixKind.MANUAL)]                  # the Nextcloud AIO update is manual
+    assert aio.target_ids == ("aio1",) and aio.key.startswith("manual:aio_update:") and aio.impact is Impact.HIGH
+    assert "`nextcloud-aio-mastercontainer`" in aio.steps[0] and "Start and update containers" in aio.steps[1]
+    assert "aio_update" not in {kind.value for kind in FixKind}
     assert by_target[("aio2", FixKind.WAITING)].finding_keys == ("aio2|b|CVE-b-LOW",)
     assert not any("zlib" in c.packages for c in cands)
 
@@ -152,7 +155,8 @@ def test_a_kernel_older_than_the_running_one_gets_only_a_removal() -> None:
     cands = build([HOST], findings, settings(), {}, "7.0.0-44-generic")
     [remove] = [c for c in cands if c.kind is FixKind.REMOVE_OLD_KERNELS]
     assert remove.impact is Impact.LOW and remove.packages == () and len(remove.finding_keys) == 1
-    assert remove.default_summary == "Remove the old kernels of the host: 7.0.0-43" and not remove.steps
+    assert remove.default_summary == "Remove the old kernels and the other removable packages of the host: 7.0.0-43"
+    assert not remove.steps and "apt-get autoremove --purge" in remove.reason and "apt keeps" in remove.facts[0]
     [upgrade] = [c for c in cands if c.kind is FixKind.APT_UPGRADE]
     assert upgrade.impact is Impact.HIGH and len(upgrade.finding_keys) == 2  # the running and the newer kernel
     assert [c.kind for c in build([HOST], findings, settings(), {})] == [FixKind.APT_UPGRADE]  # unknown: no removal

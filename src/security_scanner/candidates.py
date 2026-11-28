@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from .config import Settings
 from .models import Candidate, Finding, FixKind, Impact, Risk, Target, TargetKind, finding_key, max_risk
 from .registry import RegistryError, parse_reference
-from .steps import host_library_steps, kernel_steps, library_steps, snapshot_steps, tag_steps
+from .steps import aio_steps, host_library_steps, kernel_steps, library_steps, snapshot_steps, tag_steps
 from .upstream import ImageUpdate
 
 APT_PACKAGE_TYPES = frozenset({"ubuntu", "debian"})
@@ -53,14 +53,15 @@ def build(targets: list[Target], findings: list[Finding], settings: Settings,
             result += _local_candidates(target, fixable, settings)
         else:
             result += _registry_candidates(target, fixable, settings, updates.get(target.id))
-    return result + _aio_candidates(aio_targets, by_target, updates)
+    return result + _aio_candidates(aio_targets, by_target, updates, settings)
 
 
 def _aio_candidates(targets: list[Target], by_target: dict[str, list[Finding]],
-                    updates: dict[str, ImageUpdate]) -> list[Candidate]:
-    """Nextcloud AIO: its update, if the registry has a newer image of an AIO container that fixes findings.
+                    updates: dict[str, ImageUpdate], settings: Settings) -> list[Candidate]:
+    """Nextcloud AIO: a manual update, if the registry has a newer image of an AIO container that fixes findings.
 
-    Each finding that no newer image fixes waits for an upstream fix.
+    The update is manual: in the AIO interface, or automatic by AIO. Each finding that no newer image fixes waits for
+    an upstream fix.
     """
     fixed: list[Finding] = []
     updated: list[Target] = []
@@ -77,11 +78,13 @@ def _aio_candidates(targets: list[Target], by_target: dict[str, list[Finding]],
             result.append(_waiting(target, rest, update))
     if fixed:
         result.insert(0, Candidate(
-            key=f"aio_update:{_hash(updates[t.id].rebuilt for t in updated)}", kind=FixKind.AIO_UPDATE,
+            key=f"manual:aio_update:{_hash(updates[t.id].rebuilt for t in updated)}", kind=FixKind.MANUAL,
             target_ids=tuple(t.id for t in updated), packages=(), finding_keys=tuple(finding_key(f) for f in fixed),
-            risk=max_risk(*(f.risk for f in fixed)), impact=Impact.MEDIUM,
-            reason="The Nextcloud AIO update stops and starts the Nextcloud containers.",
-            default_summary="Update Nextcloud AIO with its mastercontainer",
+            risk=max_risk(*(f.risk for f in fixed)), impact=Impact.HIGH,
+            reason="The Nextcloud AIO update is manual, in the AIO interface, or automatic by AIO. It stops and "
+                   "starts the Nextcloud containers.",
+            default_summary="Update Nextcloud AIO in its interface",
+            steps=aio_steps(updated, settings.docker.aio_mastercontainer, settings.deployment),
             facts=(f"the registry has newer images of {', '.join(t.name for t in updated)}; they fix "
                    f"{len(fixed)} findings",),
         ))
@@ -152,11 +155,14 @@ def _old_kernels(target: Target, members: list[Finding], settings: Settings, run
         key=f"remove_old_kernels:{target.id}:{_hash(versions)}", kind=FixKind.REMOVE_OLD_KERNELS,
         target_ids=(target.id,), packages=(), finding_keys=tuple(finding_key(f) for f in members),
         risk=max_risk(*(f.risk for f in members)), impact=Impact.LOW,
-        reason="The packages belong to kernels that do not run. The fix only purges them: no service stops, "
-               "no reboot is necessary.",
-        default_summary=f"Remove the old kernels of the host: {', '.join(versions)}",
+        reason="The packages belong to kernels that do not run. The fix runs apt-get autoremove --purge: it removes "
+               "each package that apt marks as removable, the old kernels included. No service stops, no reboot is "
+               "necessary.",
+        default_summary=f"Remove the old kernels and the other removable packages of the host: {', '.join(versions)}",
         facts=(f"The running kernel is {running_kernel}. The findings are in older kernel versions: "
-               f"{', '.join(versions)}. The fix purges their packages; it installs nothing and needs no reboot.",),
+               f"{', '.join(versions)}. The fix runs apt-get autoremove --purge: apt removes each package that it "
+               f"marks as removable, these kernels included. apt keeps the running kernel and the newest kernels: "
+               f"their packages stay. The fix installs nothing and needs no reboot.",),
     )
 
 

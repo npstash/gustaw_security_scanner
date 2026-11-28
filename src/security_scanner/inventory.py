@@ -1,12 +1,10 @@
 """The targets of a scan: the host, and the image of each container (running or stopped)."""
 from __future__ import annotations
 
-import json
 import re
 
-from .jsonutil import as_dict, as_list, as_str, str_list
+from .host import ContainerInfo, HostAccess, HostError, ImageInfo
 from .models import ComposeRef, ScanMethod, Target, TargetKind
-from .runner import CommandRunner
 
 HOST_TARGET_ID = "host"
 
@@ -19,43 +17,41 @@ def _safe_id(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", text).strip("-")[:80] or "image"
 
 
-def collect(runner: CommandRunner) -> list[Target]:
+def image_ref_of(container: ContainerInfo, image: ImageInfo | None) -> str:
+    """The reference of the container. Without one: a tag of the image, else a digest reference, else the ID."""
+    if container.image_ref:
+        return container.image_ref
+    if image is not None and image.repo_tags:
+        return image.repo_tags[0]
+    if image is not None and image.repo_digests:
+        return image.repo_digests[0]
+    return container.image_id
+
+
+def collect(host: HostAccess) -> list[Target]:
     """The host target, then one target for each image that a container uses."""
-    listed = runner.run(["docker", "ps", "-a", "--no-trunc", "--format", "{{.ID}}"])
-    if not listed.ok:
-        raise InventoryError(f"docker ps failed: {listed.tail()}")
-    ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
     targets: list[Target] = [Target(id=HOST_TARGET_ID, kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS)]
-    if not ids:
-        return targets
-    inspected = runner.run(["docker", "container", "inspect", *ids])
-    if not inspected.ok:
-        raise InventoryError(f"docker container inspect failed: {inspected.tail()}")
-    containers = [as_dict(item, "container") for item in as_list(json.loads(inspected.stdout), "containers")]
-
-    by_image: dict[str, list[dict[str, object]]] = {}
-    for container in containers:
-        image_id = as_str(container.get("Image"), "Image")
-        by_image.setdefault(image_id, []).append(container)
-
-    image_ids = sorted(by_image)
-    images = runner.run(["docker", "image", "inspect", *image_ids])
-    if not images.ok:
-        raise InventoryError(f"docker image inspect failed: {images.tail()}")
-    image_info = {as_str(as_dict(item, "image").get("Id"), "Id"): as_dict(item, "image")
-                  for item in as_list(json.loads(images.stdout), "images")}
+    try:
+        containers = host.containers()
+        if not containers:
+            return targets
+        by_image: dict[str, list[ContainerInfo]] = {}
+        for container in containers:
+            by_image.setdefault(container.image_id, []).append(container)
+        image_ids = sorted(by_image)
+        image_info = host.images(image_ids)
+    except HostError as exc:
+        raise InventoryError(str(exc)) from exc
 
     used_ids: set[str] = set()
     for image_id in image_ids:
         members = by_image[image_id]
-        config = as_dict(members[0].get("Config"), "Config")
-        image_ref = as_str(config.get("Image"), "Config.Image")
-        info = image_info.get(image_id, {})
-        digests = str_list(info.get("RepoDigests"), "RepoDigests")
-        digest_ref = _matching_digest(image_ref, digests)
-        names = tuple(sorted(as_str(member.get("Name"), "Name").lstrip("/") for member in members))
+        info = image_info.get(image_id)
+        image_ref = image_ref_of(members[0], info)
+        digest_ref = _matching_digest(image_ref, list(info.repo_digests) if info is not None else [])
+        names = tuple(sorted(member.name for member in members))
         compose = tuple(ref for ref in (_compose_ref(member) for member in members) if ref is not None)
-        ports = tuple(sorted({port for member in members for port in published_ports(member)}))
+        ports = tuple(sorted({port for member in members for port in member.ports}))
         target_id = _safe_id(f"image-{image_ref}")
         while target_id in used_ids:
             target_id += "-1"
@@ -93,33 +89,13 @@ def _matching_digest(image_ref: str, digests: list[str]) -> str:
     return digests[0] if digests else ""
 
 
-def _compose_ref(container: dict[str, object]) -> ComposeRef | None:
-    config = as_dict(container.get("Config"), "Config")
-    labels_raw = config.get("Labels")
-    labels = as_dict(labels_raw, "Labels") if labels_raw is not None else {}
+def _compose_ref(container: ContainerInfo) -> ComposeRef | None:
+    labels = container.labels
     project = labels.get("com.docker.compose.project")
     service = labels.get("com.docker.compose.service")
     working_dir = labels.get("com.docker.compose.project.working_dir")
-    files = labels.get("com.docker.compose.project.config_files")
-    if not (isinstance(project, str) and isinstance(service, str) and isinstance(working_dir, str)):
+    files = labels.get("com.docker.compose.project.config_files", "")
+    if project is None or service is None or working_dir is None:
         return None
-    config_files = tuple(part for part in (files.split(",") if isinstance(files, str) else []) if part)
+    config_files = tuple(part for part in files.split(",") if part)
     return ComposeRef(project=project, service=service, working_dir=working_dir, config_files=config_files)
-
-
-def published_ports(container: dict[str, object]) -> list[str]:
-    """The ports of the container on the host, e.g. 0.0.0.0:4096, or "host network"."""
-    host_config = container.get("HostConfig")
-    if isinstance(host_config, dict) and host_config.get("NetworkMode") == "host":
-        return ["host network"]
-    settings = container.get("NetworkSettings")
-    ports = settings.get("Ports") if isinstance(settings, dict) else None
-    result: list[str] = []
-    if isinstance(ports, dict):
-        for bindings in ports.values():
-            for binding in bindings if isinstance(bindings, list) else []:
-                if isinstance(binding, dict):
-                    ip, port = binding.get("HostIp"), binding.get("HostPort")
-                    if isinstance(ip, str) and isinstance(port, str) and port:
-                        result.append(f"{ip or '0.0.0.0'}:{port}")
-    return result

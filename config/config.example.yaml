@@ -55,8 +55,13 @@ planner:
   batch: 5
   timeout_seconds: 1800
 
+# Docker and the host. hostops: the socket of the host operation service hostops; the container then has no Docker
+# socket. Without hostops, the service uses the Docker CLI and the Docker socket (compose.docker-socket.yaml), and
+# self_image runs the host commands of the fixes.
 docker:
+  hostops: /run/gustaw/hostops.sock
   self_image: security_scanner:latest
+  # The manual steps of the Nextcloud AIO update name the mastercontainer.
   aio_mastercontainer: nextcloud-aio-mastercontainer
   aio_image_prefix: ghcr.io/nextcloud-releases/
 
@@ -72,6 +77,7 @@ deployment:
     <image>: {project_folder: projects/<group>/<project>, deploy_folder: <project>}
 
 # How the containers are reachable: the reverse proxy gives the public host names. Empty: only the ports count.
+# With hostops, the deployment project grants read-container-file of this container and path.
 exposure:
   caddy_container: caddy
   caddyfile: /etc/caddy/Caddyfile
@@ -79,8 +85,11 @@ exposure:
 log_level: INFO
 
 # The secrets (rule credentials-from-vault). Without `vault`, the secrets come from the environment.
+# With `vaultkeeper`, the credential service vaultkeeper of the host gives them; the container has no vault.
+# The deployment project gives the vault entries and grants them in vaultkeeper-grants.override.yaml.
 credentials:
   vault: <vault>
+  vaultkeeper: /run/gustaw/vaultkeeper.sock
   secrets:
     mattermost_token: {entry: "<vault system>", key: token, env: SECURITY_SCANNER_MATTERMOST_TOKEN}
     broker_username: {entry: "<vault system>", key: username, env: SECURITY_SCANNER_BROKER_USERNAME}

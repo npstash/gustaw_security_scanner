@@ -1,21 +1,22 @@
 """Scan the targets with Trivy in a separate container, and read its JSON output.
 
-The Trivy container runs as the user of this service. It has no Docker socket. The root file system of the host
-is mounted read-only at /host, without the mounts below it; the paths in trivy.hidden_paths are covered with empty
-tmpfs mounts.
+The Trivy container runs as the user of this service, with a read-only rootfs and no Docker socket. The host access
+(hostops, or the Docker CLI) starts it. The root file system of the host is mounted read-only at /host, without the
+mounts below it; the paths in trivy.hidden_paths are covered with empty tmpfs mounts. A local image is mounted as a
+tar file (mount source image:<id>). The Trivy cache is the host folder Folders.trivy_cache: the scanner container
+does not mount it.
 """
 from __future__ import annotations
 
 import json
 import logging
-import os
 from dataclasses import dataclass, replace
-from pathlib import Path
 
 from .config import Folders, TrivySettings
+from .host import IMAGE_SOURCE, ContainerRun, HostAccess, Mount
 from .jsonutil import as_dict, as_list, as_str, opt_str
 from .models import Finding, ScanMethod, Target
-from .runner import CommandRunner
+from .runner import CommandResult
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +24,8 @@ TRIVY_HOME = "/home/trivy"
 TRIVY_CACHE = f"{TRIVY_HOME}/.cache/trivy"
 HOST_ROOT = "/host"
 ARCHIVE_DIR = "/images"
+NETWORK = "bridge"  # Trivy loads its database and reads the registries
+RUN_TIMEOUT_S = 3600  # the time limit of one Trivy container: max_timeout_s of the grant of hostops
 SCAN_ARGS = ["--scanners", "vuln", "--pkg-types", "os,library", "--format", "json", "--quiet",
              "--cache-dir", TRIVY_CACHE]
 
@@ -37,46 +40,43 @@ class ScanResult:
 
 
 class TrivyScanner:
-    def __init__(self, runner: CommandRunner, settings: TrivySettings, folders: Folders,
-                 uid: int | None = None, gid: int | None = None) -> None:
-        self._runner = runner
+    def __init__(self, host: HostAccess, settings: TrivySettings, folders: Folders) -> None:
+        self._host = host
         self._settings = settings
         self._folders = folders
-        self._uid = os.getuid() if uid is None else uid
-        self._gid = os.getgid() if gid is None else gid
 
-    def docker_args(self, target: Target, archive_name: str = "") -> list[str]:
-        """The `docker run` command of one scan."""
-        owner = f"uid={self._uid},gid={self._gid}"
-        argv = [
-            "docker", "run", "--rm", "--read-only",
-            "--user", f"{self._uid}:{self._gid}",
-            "--security-opt", "no-new-privileges:true",
-            "--cap-drop", "ALL",
-            "--tmpfs", f"{TRIVY_HOME}:{owner},mode=0700",
-            "--tmpfs", f"/tmp:{owner},mode=1777",
-            "--env", f"HOME={TRIVY_HOME}",
-            "--mount", f"type=bind,source={self._folders.host_cache}/trivy,target={TRIVY_CACHE}",
-        ]
+    def container(self, target: Target) -> ContainerRun:
+        """The Trivy container of one scan."""
+        mounts = [Mount(self._folders.trivy_cache, TRIVY_CACHE, read_only=False)]
+        hidden: tuple[str, ...] = ()
         if target.method is ScanMethod.ROOTFS:
-            # Only the root file system: no data drive or other mount below it (Docker 25 or newer).
-            argv += ["--mount", f"type=bind,source=/,target={HOST_ROOT},readonly,bind-recursive=disabled"]
-            for path in self._settings.hidden_paths:
-                argv += ["--mount", f"type=tmpfs,target={HOST_ROOT}{path},tmpfs-mode=0555"]
+            # Only the root file system: no data drive or other mount below it.
+            mounts.append(Mount("/", HOST_ROOT))
+            hidden = tuple(f"{HOST_ROOT}{path}" for path in self._settings.hidden_paths)
         elif target.method is ScanMethod.ARCHIVE:
-            argv += ["--mount", f"type=bind,source={self._folders.host_cache}/images/{archive_name},"
-                                f"target={ARCHIVE_DIR}/{archive_name},readonly"]
-        argv.append(self._settings.image)
-        argv += self._trivy_args(target, archive_name)
-        return argv
+            mounts.append(Mount(f"{IMAGE_SOURCE}{target.image_id}", self._archive(target)))
+        return ContainerRun(
+            image=self._settings.image,
+            args=tuple(self._trivy_args(target)),
+            env={"HOME": TRIVY_HOME},
+            network=NETWORK,
+            mounts=tuple(mounts),
+            private_tmpfs=((TRIVY_HOME, "0700"), ("/tmp", "1777")),
+            empty_tmpfs=hidden,
+            timeout_s=RUN_TIMEOUT_S,
+        )
 
-    def _trivy_args(self, target: Target, archive_name: str) -> list[str]:
+    @staticmethod
+    def _archive(target: Target) -> str:
+        return f"{ARCHIVE_DIR}/{target.id}.tar"
+
+    def _trivy_args(self, target: Target) -> list[str]:
         common = [*SCAN_ARGS, "--timeout", self._settings.timeout]
         if target.method is ScanMethod.ROOTFS:
             return ["rootfs", *common, HOST_ROOT]
         if target.method is ScanMethod.REMOTE:
             return ["image", "--image-src", "remote", *common, target.digest_ref]
-        return ["image", "--input", f"{ARCHIVE_DIR}/{archive_name}", *common]
+        return ["image", "--input", self._archive(target), *common]
 
     def scan(self, target: Target) -> ScanResult:
         """Scan the target. If the registry does not have an image, scan its archive and mark the image as local.
@@ -95,23 +95,7 @@ class TrivyScanner:
         return ScanResult(target, False, "", f"{result.error}; archive: {fallback.error}", ())
 
     def _scan(self, target: Target) -> ScanResult:
-        archive_name = ""
-        archive_path: Path | None = None
-        if target.method is ScanMethod.ARCHIVE:
-            archive_name = f"{target.id}.tar"
-            archive_path = self._folders.cache / "images" / archive_name
-            archive_path.parent.mkdir(parents=True, exist_ok=True)
-            saved = self._runner.run(["docker", "image", "save", "-o", str(archive_path), target.image_id],
-                                     timeout=3600)
-            if not saved.ok:
-                archive_path.unlink(missing_ok=True)
-                return ScanResult(target, False, "", f"docker image save failed: {saved.tail()}", ())
-        try:
-            (self._folders.cache / "trivy").mkdir(parents=True, exist_ok=True)
-            result = self._runner.run(self.docker_args(target, archive_name), timeout=7200)
-        finally:
-            if archive_path is not None:
-                archive_path.unlink(missing_ok=True)
+        result: CommandResult = self._host.run_container(self.container(target))
         if not result.ok:
             return ScanResult(target, False, "", f"trivy failed ({result.returncode}): {result.tail()}", ())
         try:

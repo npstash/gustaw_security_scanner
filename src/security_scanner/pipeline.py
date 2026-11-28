@@ -17,6 +17,7 @@ from .candidates import build, covers
 from .config import Folders, Settings
 from .executor import Executor, FixError
 from .fixposts import FixPosts
+from .host import HostAccess
 from .inventory import InventoryError, collect
 from .lock import HostLock
 from .exposure import annotate
@@ -25,23 +26,23 @@ from .models import (ActionStatus, Candidate, Finding, FixAction, FixKind, Impac
                      TargetKind)
 from .planner import Plan, PlannedFix, Planner
 from .registry import Registry
-from .runner import CommandRunner
 from .store import Store
 from .trivy import TrivyScanner
 from .upstream import ImageUpdate, UpstreamChecker
 
 log = logging.getLogger(__name__)
 QUEUED = (ActionStatus.APPROVED, ActionStatus.RUNNING)  # a new run does not touch these
-REPEAT_AFTER_DONE = (FixKind.PULL_RECREATE, FixKind.AIO_UPDATE)
+# A done fix of these kinds is not proposed again with the same key.
+REPEAT_AFTER_DONE = (FixKind.PULL_RECREATE, FixKind.REMOVE_OLD_KERNELS)
 
 
 class Pipeline:
-    def __init__(self, runner: CommandRunner, settings: Settings, folders: Folders, store: Store, poster: Poster,
+    def __init__(self, host: HostAccess, settings: Settings, folders: Folders, store: Store, poster: Poster,
                  planner: Planner, executor: Executor, lock: HostLock, registry: Registry,
                  running_kernel: Callable[[], str] = platform.release) -> None:
         """``running_kernel`` gives the release of the host kernel: a container shares the kernel of the host."""
         self._running_kernel = running_kernel
-        self._runner = runner
+        self._host = host
         self._settings = settings
         self._folders = folders
         self._store = store
@@ -97,7 +98,7 @@ class Pipeline:
     def _collect(self, run_id: str) -> Scan:
         """Scan the targets, add their exposure, and check the registries."""
         targets, findings, failed, scanned = self._scan(run_id)
-        targets = annotate(targets, self._runner, self._settings.exposure)
+        targets = annotate(targets, self._host, self._settings.exposure)
         return Scan(targets, findings, failed, scanned, self._upstream(targets, findings))
 
     def _select(self, candidates: list[Candidate], dry: bool,
@@ -191,7 +192,7 @@ class Pipeline:
 
     def _upstream(self, targets: list[Target], findings: list[Finding]) -> dict[str, ImageUpdate]:
         """The registry check of each registry image with fixable findings, Nextcloud AIO included."""
-        checker = UpstreamChecker(self._registry, TrivyScanner(self._runner, self._settings.trivy, self._folders))
+        checker = UpstreamChecker(self._registry, TrivyScanner(self._host, self._settings.trivy, self._folders))
         with_fixes = {f.target_id for f in findings if f.fixable}
         updates: dict[str, ImageUpdate] = {}
         for target in targets:
@@ -202,11 +203,11 @@ class Pipeline:
     def _scan(self, run_id: str) -> tuple[list[Target], list[Finding], list[str], list[str]]:
         failed: list[str] = []
         try:
-            targets = collect(self._runner)
+            targets = collect(self._host)
         except (InventoryError, ValueError) as exc:
             failed.append(f"inventory: {exc}")
             targets = [Target(id="host", kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS)]
-        scanner = TrivyScanner(self._runner, self._settings.trivy, self._folders)
+        scanner = TrivyScanner(self._host, self._settings.trivy, self._folders)
         results = self._folders.data / "results" / run_id
         remove_old_results(results.parent)
         results.mkdir(parents=True, exist_ok=True)

@@ -2,8 +2,10 @@
 # The build context is .local_assets/build/ of the project: update.sh fills it with git archive of this project
 # into opt/gustaw/security_scanner/, and the client library of the Agent Broker into opt/gustaw/gustaw_agent_broker/.
 # The image holds no secret, no vault and no part of maya-agent-kit.
-# A host with a vault mounts the vault and the vault tool beside the code (compose.override.yaml of the host).
-# The image also runs the host commands of the fixes: a short-lived privileged container with nsenter.
+# A host with vaultkeeper mounts /run/gustaw (compose.override.yaml of the host); another host mounts the vault and the
+# vault tool beside the code.
+# A host with hostops needs no Docker CLI. On a host without hostops, the image uses the Docker CLI, and it runs the
+# host commands of the fixes: a short-lived privileged container with nsenter.
 FROM docker:29.1.3-cli@sha256:4fa0ee1f3a7e4354c4ea34558b6d4ee32859baf4973d4c8ccc8e7fe3dd730c04 AS docker-cli
 
 # The digest pins the base image, and APT_SNAPSHOT pins the apt packages to a snapshot of the Ubuntu archive.
