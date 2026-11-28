@@ -1,5 +1,5 @@
 # The grants of the security scanner at the host operation service hostops (project gustaw_vaultkeeper).
-# prepare.sh replaces each ${NAME} with its value in .env and writes the file into the deploy folder, mode 644.
+# prepare.sh replaces each variable reference with its value in .env and writes the file into the deploy folder, mode 644.
 # The grants that depend on the host are in hostops-grants.override.yaml of the deployment project, e.g. the
 # Caddyfile of read-container-file.
 # Each run-container entry can run any code with its image, user, network and mounts.
