@@ -166,6 +166,9 @@ one session: the service creates it with the model, the effort and the tools of 
 the reply, and deletes the session. The message holds the instructions and the candidates as JSON.
 [planner.py](src/security_scanner/planner.py) has the instructions.
 
+The broker uses TLS. `planner.cert_file` is the certificate of the broker in the container. The client trusts only
+this certificate. The deployment project gives the file.
+
 - The session has only the tools of its agent in `planner.agents`, e.g. `WebSearch` and `WebFetch`: the agent can research a
   vulnerability or a fixed version, and it cannot change a file or run a command.
 - The instructions allow searches only with CVE IDs, package names, image names and versions.

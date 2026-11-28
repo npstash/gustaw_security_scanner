@@ -121,7 +121,7 @@ def settings(dry: bool = True) -> Settings:
                                         "security_scanner": {"project_folder": "projects/gustaw/gustaw_security_scanner",
                                                              "deploy_folder": "gustaw_security_scanner"}}},
         "exposure": {"caddy_container": "caddy", "caddyfile": "/etc/caddy/Caddyfile"},
-        "planner": {"url": "https://h:38443", "model": "claude:opus",
+        "planner": {"url": "https://h:38443", "cert_file": "/c/agent_broker.crt", "model": "claude:opus",
                     "models": ["claude:opus", "claude:sonnet", "opencode:cloudflare/@cf/openai/gpt-oss-120b"],
                     "agents": {"claude": {"tools": ["WebSearch", "WebFetch"], "effort": "medium"},
                                "opencode": {"tools": ["webfetch", "websearch"]}}},

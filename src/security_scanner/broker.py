@@ -37,7 +37,8 @@ class BrokerAsker(Asker):
     async def _ask(self, text: str) -> str:
         s = self._settings
         tools = abc_.ToolPolicy(allow=s.allow_tools, deny=())
-        async with abc_.HttpBrokerClient(s.url, self._username, self._password, CLIENT_ID) as broker:
+        async with abc_.HttpBrokerClient(s.url, self._username, self._password, CLIENT_ID,
+                                         cert_file=s.cert_file) as broker:
             session = await broker.create_session(s.agent, s.workspace, s.model, s.effort, tools, force=True)
             try:
                 return await _reply(session, text)

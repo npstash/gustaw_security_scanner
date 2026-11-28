@@ -65,6 +65,7 @@ class PlannerSettings:
     """The planner agent through the Agent Broker. agent, model, effort and allow_tools are the chosen model."""
 
     url: str  # e.g. https://<host>:38443
+    cert_file: str  # the certificate of the broker in the container: the only certificate that the client trusts
     agent: str  # the agent of the broker, e.g. claude
     model: str  # a model ID of GET /models of the agent
     models: tuple[str, ...]  # the models that the scanner can use: agent:model
@@ -236,6 +237,7 @@ def parse(raw: object) -> Settings:
             ),
             planner=PlannerSettings(
                 url=as_str(pl.get("url"), "planner.url"),
+                cert_file=as_str(pl.get("cert_file"), "planner.cert_file"),
                 agent="", model="", effort=None, allow_tools=(),
                 models=tuple(str_list(pl.get("models"), "planner.models")),
                 agents=agents,

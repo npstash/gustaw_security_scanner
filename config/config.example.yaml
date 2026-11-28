@@ -41,6 +41,8 @@ trivy:
 # The planner agent through the Agent Broker. Each batch of candidates is one session with only these tools.
 planner:
   url: https://<host>:38443
+  # The certificate of the broker in the container. The client trusts only this certificate.
+  cert_file: /home/gustaw/security_scanner/.config/gustaw/security_scanner/agent_broker.crt
   # The settings of each agent of the broker: the only tools of a session (tool names of the agent), and the effort.
   agents:
     claude: {tools: [WebSearch, WebFetch], effort: medium}

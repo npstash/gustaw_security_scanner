@@ -207,8 +207,13 @@ def test_example_configuration_needs_a_digest() -> None:
     assert parse(raw).schedule is None                     # the deployment sets the time
     planner = parse(raw).planner
     assert (planner.agent, planner.model) == ("claude", "<model>")
+    assert planner.cert_file.endswith("/agent_broker.crt")
     raw["planner"]["model"] = "claude:haiku"
     with pytest.raises(ConfigError, match="planner.models"):
+        parse(raw)
+    raw["planner"]["model"] = "claude:<model>"
+    del raw["planner"]["cert_file"]
+    with pytest.raises(ConfigError, match="planner.cert_file"):
         parse(raw)
 
 
