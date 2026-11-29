@@ -14,7 +14,7 @@ from security_scanner.host import ContainerRun, ImageInfo
 from security_scanner.lock import HostLock
 from security_scanner.models import ActionStatus, Candidate, ComposeRef, Finding, ScanMethod, Target, TargetKind
 from security_scanner.pipeline import Pipeline
-from security_scanner.planner import Planner, parse_plan, request_payload
+from security_scanner.planner import INSTRUCTIONS, Planner, parse_plan, request_payload
 from security_scanner.registry import ImageName, Registry, RegistryError
 from security_scanner.runner import CommandResult
 from security_scanner.steps import bumps
@@ -357,6 +357,131 @@ def test_the_key_of_a_host_library_fix_stays() -> None:
     """The key depends on package=fixed of the findings, not on the paths."""
     moved = [replace(f, locations=()) for f in host_pip()]
     assert host_fix(host_pip()).key == host_fix(moved).key
+
+
+# Vendored packages: copies inside another package that an SBOM lists, e.g. pip/_vendor/bom.cdx.json of pip
+
+VENDORED = (("certifi", "2026.6.17", "2026.10.18", "CRITICAL"), ("msgpack", "1.1.2", "1.2.3", "HIGH"),
+            ("setuptools", "70.3.0", "84.1.0", "HIGH"), ("urllib3", "2.7.0", "2.8.0", "MEDIUM"))
+
+
+def vendored(target: Target) -> list[Finding]:
+    return [Finding(target.id, f"CVE-2026-{20 + i}", name, "python-pkg", installed, fixed, severity,
+                    locations=("Python",), vendored=True)
+            for i, (name, installed, fixed, severity) in enumerate(VENDORED)]
+
+
+def sbom_report() -> str:
+    """A Trivy report with the vendored copies of pip (AnalyzedBy sbom, no FilePath) and a normal urllib3 2.7.0."""
+    def package(name: str, version: str, uid: str, analyzer: str) -> dict[str, object]:
+        entry: dict[str, object] = {
+            "ID": f"{name}@{version}", "Name": name, "Version": version, "AnalyzedBy": analyzer,
+            "Identifier": {"PURL": f"pkg:pypi/{name}@{version}", "UID": uid, "BOMRef": f"pkg:pypi/{name}@{version}"},
+            "Layer": {"DiffID": "sha256:" + "b" * 64}}
+        if analyzer != "sbom":
+            entry["FilePath"] = f"opt/venv/lib/python3.14/site-packages/{name}-{version}.dist-info/METADATA"
+        return entry
+
+    def vuln(vid: str, name: str, version: str, uid: str) -> dict[str, object]:
+        return {"VulnerabilityID": vid, "PkgID": f"{name}@{version}", "PkgName": name, "InstalledVersion": version,
+                "FixedVersion": "9.0", "Severity": "HIGH", "Status": "fixed",
+                "PkgIdentifier": {"PURL": f"pkg:pypi/{name}@{version}", "UID": uid}}
+
+    return json.dumps({"Results": [{"Target": "Python", "Type": "python-pkg", "Packages": [
+        package("certifi", "2026.6.17", "97d56ec27d90ea88", "sbom"),
+        package("urllib3", "2.7.0", "u-sbom", "sbom"),
+        package("urllib3", "2.7.0", "u-pip", "python-pkg"),
+        package("requests", "2.31.0", "r-pip", "python-pkg")], "Vulnerabilities": [
+        vuln("CVE-1", "certifi", "2026.6.17", "97d56ec27d90ea88"),
+        vuln("CVE-2", "urllib3", "2.7.0", "u-pip"),
+        vuln("CVE-3", "requests", "2.31.0", "r-pip"),
+        {**vuln("CVE-4", "certifi", "2026.6.17", ""), "PkgIdentifier": {}}]}]})
+
+
+def test_a_package_of_an_sbom_is_vendored_by_its_uid() -> None:
+    by_id = {f.vuln_id: f for f in parse_report("t", sbom_report())}
+    assert by_id["CVE-1"].vendored and by_id["CVE-1"].locations == ("Python",)
+    # The UID tells the copy of pip from the installed urllib3 with the same ID.
+    assert not by_id["CVE-2"].vendored and not by_id["CVE-3"].vendored
+    assert by_id["CVE-4"].vendored   # no UID: the PkgID decides
+    report = json.loads(sbom_report())
+    for result in report["Results"]:
+        del result["Packages"]
+    assert not any(f.vendored for f in parse_report("t", json.dumps(report)))
+
+
+def test_vendored_packages_get_their_own_step_in_a_local_image() -> None:
+    fix = by_part(SCANNER, vendored(SCANNER))["libraries"]
+    assert fix.steps[0] == ("The packages `certifi` 2026.6.17 → 2026.10.18, `msgpack` 1.1.2 → 1.2.3, `setuptools` "
+                            "70.3.0 → 84.1.0, `urllib3` 2.7.0 → 2.8.0 are copies inside another package: an SBOM in "
+                            "the image lists them, e.g. `pip/_vendor/bom.cdx.json` of pip. A pin does not change them. "
+                            "Only a new release of that package fixes them. If the service does not need that "
+                            "package, remove it from the image.")
+    assert fix.steps[1] == "Run `./run.sh test` in `projects/gustaw/gustaw_security_scanner`."
+    assert fix.steps[2] == "Commit and push `projects/gustaw/gustaw_security_scanner`." and len(fix.steps) == 5
+    text = " ".join(fix.steps)
+    assert "raise the pins" not in text and "venv seed" not in text and "setuptools==" not in text
+    assert fix.default_summary == ("Copies of certifi, msgpack, setuptools and urllib3 inside another package "
+                                   "(e.g. pip) in the security_scanner image")
+    assert fix.facts == ("vendored copy listed by an SBOM (e.g. in pip): certifi, msgpack, setuptools, urllib3; a "
+                         "pin does not change them",)
+    assert fix.risk.value == "critical"
+
+
+def test_vendored_packages_with_pinned_and_seed_packages() -> None:
+    fix = by_part(SCANNER, [aiohttp(SCANNER), *pip(SCANNER), *vendored(SCANNER)])["libraries"]
+    assert fix.steps[0].endswith("`aiohttp` 3.14.3 → 3.14.4. A package that is not pinned comes from another "
+                                 "package: raise that one.")
+    assert fix.steps[1].startswith("In the workspace, in `projects/gustaw/gustaw_security_scanner`: add "
+                                   "`pip==26.2.0` to `requirements.txt`.")
+    assert fix.steps[2].startswith("The packages `certifi` 2026.6.17 → 2026.10.18,")
+    assert fix.steps[3].startswith("Run `./run.sh test` in ")
+    assert fix.default_summary == ("Raise aiohttp to 3.14.4 and pip to 26.2.0, and copies of certifi, msgpack, "
+                                   "setuptools and urllib3 inside another package (e.g. pip), in the security_scanner "
+                                   "image")
+    assert fix.facts == ("file of the project's build: aiohttp, pip",
+                         "vendored copy listed by an SBOM (e.g. in pip): certifi, msgpack, setuptools, urllib3; a "
+                         "pin does not change them", "build tool, not run by the service: pip")
+
+
+def test_a_vendored_package_in_the_base_layer_is_not_a_file_of_the_base_image() -> None:
+    fix = by_part(SCANNER, [replace(f, in_base_image=True) for f in vendored(SCANNER)], same())["libraries"]
+    assert fix.steps[0].startswith("The packages `certifi`") and "base image" not in " ".join(fix.steps)
+    assert not any(fact.startswith("file of the base image") for fact in fix.facts)
+
+
+def test_the_key_of_a_vendored_fix_stays() -> None:
+    plain = by_part(SCANNER, [replace(f, vendored=False) for f in vendored(SCANNER)])["libraries"]
+    fix = by_part(SCANNER, vendored(SCANNER))["libraries"]
+    assert plain.key == fix.key and fix.key.startswith("manual:image-security_scanner-latest:libraries:")
+
+
+def test_vendored_packages_of_the_host_get_their_own_step() -> None:
+    fix = host_fix([*host_pip(), *vendored(HOST)])
+    assert fix.steps[0].startswith("Add `pip==26.2.0` to the `requirements.txt` of the project that makes the venv")
+    assert "setuptools" not in fix.steps[0]
+    assert fix.steps[1] == ("The packages `certifi` 2026.6.17 → 2026.10.18, `msgpack` 1.1.2 → 1.2.3, `setuptools` "
+                            "70.3.0 → 84.1.0, `urllib3` 2.7.0 → 2.8.0 are copies inside another package: an SBOM on "
+                            "h lists them, e.g. `pip/_vendor/bom.cdx.json` of pip. A pin does not change them. Only a "
+                            "new release of that package fixes them. If the service does not need that package, "
+                            "remove it from the venv.")
+    assert len(fix.steps) == 2
+    assert fix.default_summary == ("Raise pip to 26.2.0, and copies of certifi, msgpack, setuptools and urllib3 "
+                                   "inside another package (e.g. pip), on h")
+    assert fix.facts == ("vendored copy listed by an SBOM (e.g. in pip): certifi, msgpack, setuptools, urllib3; a "
+                         "pin does not change them", "build tool, not run by the service: pip")
+    only = host_fix(vendored(HOST))
+    assert only.default_summary == ("Copies of certifi, msgpack, setuptools and urllib3 inside another package "
+                                    "(e.g. pip) on h")
+    assert len(only.steps) == 1 and not any(f.startswith("build tool") for f in only.facts)
+    assert only.key == host_fix([replace(f, vendored=False) for f in vendored(HOST)]).key
+
+
+def test_the_planner_explains_the_vendored_fact() -> None:
+    fix = by_part(SCANNER, vendored(SCANNER))["libraries"]
+    payload = request_payload([fix], [SCANNER], vendored(SCANNER))
+    assert "vendored copy listed by an SBOM (e.g. in pip): certifi" in payload
+    assert "Rate the risk by the use of that owner package" in INSTRUCTIONS
 
 
 # Upgrade kinds

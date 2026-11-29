@@ -143,6 +143,7 @@ the commands (see "Docker and the host").
     the `Dockerfile`. Key `manual:<target>:libraries-<type>:<hash>`.
   - A file of the base image stays in the group of its type. Its steps: remove the file in the `Dockerfile`, or raise
     the base image. See "Base image".
+  - A vendored package stays in the group of its type. See "Vendored packages".
   - The steps name the folder of `dockerfile`, e.g. `components/broker_service`: this folder builds the image. They
     end with `./run.sh test` in this folder, then the release.
   - The fixed version of a finding is the lowest fixed version on the major.minor line of the installed version.
@@ -161,6 +162,7 @@ the commands (see "Docker and the host").
     version and the paths.
   - The fixed versions and the summary come from the same rules as for a local image. The planner gets the fact
     "build tool, not run by the service" for the venv seed packages.
+  - A vendored package gets its own step. See "Vendored packages".
 - A package of one kernel version, e.g. `linux-headers-7.0.0-43-generic`, never gets a newer version. A kernel fix
   upgrades the kernel meta packages of its flavour instead: `linux-generic`, `linux-image-generic`,
   `linux-headers-generic` and `linux-tools-generic`.
@@ -193,6 +195,22 @@ For an image from a registry, with fixable findings, Nextcloud AIO included:
 4. Else the image waits for an upstream fix.
 
 The registry gives an anonymous token. The service reads only manifests and tag lists.
+
+## Vendored packages
+
+An SBOM in a package can list the copies inside it, e.g. `pip/_vendor/bom.cdx.json` of pip. Trivy reports these
+copies with `AnalyzedBy` `sbom` in `Results[].Packages[]`. The service marks the finding of such a package as
+vendored. It finds the package by `PkgIdentifier.UID`, else by `PkgID`, else by the name and the version.
+
+- A pin does not change a vendored package. Only a new release of the owner package fixes it.
+- A vendored package is not a venv seed package and not a file of the base image.
+- Its step names the packages and their versions. If the service does not need the owner package, remove it from
+  the image or the venv. A fix of a local image then gives `./run.sh test` and the release.
+- The summary names the copies, e.g. "Copies of certifi and urllib3 inside another package (e.g. pip) in the x
+  image".
+- The planner gets the fact "vendored copy listed by an SBOM". It gets the fact "build tool" only if pip itself has
+  a finding.
+- The key of the fix does not change.
 
 ## Base image
 

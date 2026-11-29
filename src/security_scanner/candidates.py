@@ -15,7 +15,7 @@ from .models import Candidate, Finding, FixKind, Impact, Risk, Target, TargetKin
 from .registry import RegistryError, parse_reference
 from .steps import (PYTHON_PACKAGE_TYPES, SEED_PACKAGES, aio_steps, base_image_steps, build_file_steps,
                     go_binary_steps, host_library_steps, host_library_summary, kernel_steps, library_summary,
-                    library_tail, python_library_steps, snapshot_steps, tag_steps)
+                    library_tail, python_library_steps, snapshot_steps, tag_steps, vendored_steps)
 from .upstream import BaseImageCheck, ImageUpdate
 
 APT_PACKAGE_TYPES = frozenset({"ubuntu", "debian"})
@@ -181,7 +181,7 @@ def _host_libraries(target: Target, members: list[Finding], settings: Settings, 
         impact=Impact.HIGH, reason="These packages are not from apt. The pipeline has no automatic fix for them.",
         default_summary=host_library_summary(settings.deployment.host_name, members),
         steps=host_library_steps(members, settings.deployment),
-        facts=_seed_fact(members),
+        facts=_vendored_fact([f for f in members if f.vendored]) + _seed_fact(members),
         fixed_summary=True,
     )
 
@@ -314,20 +314,32 @@ def _base_fact(base: BaseImageCheck | None) -> tuple[str, ...]:
     return (f"the registry has no newer digest of the base image {tag}",)
 
 
-def library_facts(own: list[Finding], base_files: list[Finding], base: BaseImageCheck | None) -> tuple[str, ...]:
-    """The facts of a library fix for the planner: where the files come from, and which packages are build tools."""
+def library_facts(own: list[Finding], base_files: list[Finding], base: BaseImageCheck | None,
+                  vendored: list[Finding] | None = None) -> tuple[str, ...]:
+    """The facts of a library fix for the planner: where the files come from, and which packages are build tools.
+
+    ``vendored``: the findings of the packages that an SBOM lists. They do not give the fact of a build tool.
+    """
     facts: list[str] = []
     if base_files:
         facts.append(f"file of the base image: {', '.join(sorted({f.package for f in base_files}))}")
         facts += _base_fact(base)
     if own:
         facts.append(f"file of the project's build: {', '.join(sorted({f.package for f in own}))}")
-    return tuple(facts) + _seed_fact([*own, *base_files])
+    return tuple(facts) + _vendored_fact(vendored or []) + _seed_fact([*own, *base_files])
+
+
+def _vendored_fact(vendored: list[Finding]) -> tuple[str, ...]:
+    """The fact for the planner that an SBOM lists the packages: copies inside another package, e.g. pip."""
+    names = sorted({f.package for f in vendored})
+    return (f"vendored copy listed by an SBOM (e.g. in pip): {', '.join(names)}; a pin does not change them",) \
+        if names else ()
 
 
 def _seed_fact(findings: list[Finding]) -> tuple[str, ...]:
-    """The fact for the planner that the venv seed packages are build tools."""
-    seed = sorted({f.package for f in findings if f.package in SEED_PACKAGES and f.package_type in PYTHON_PACKAGE_TYPES})
+    """The fact for the planner that the venv seed packages are build tools. A vendored package is not one."""
+    seed = sorted({f.package for f in findings if not f.vendored and f.package in SEED_PACKAGES
+                   and f.package_type in PYTHON_PACKAGE_TYPES})
     return (f"build tool, not run by the service: {', '.join(seed)}",) if seed else ()
 
 
@@ -336,7 +348,8 @@ def _library_candidate(target: Target, group: str, members: list[Finding], local
     """One manual fix for each group of the libraries of a local image.
 
     The key of the Python group is manual:<target>:libraries:<hash>. The key of each other group is
-    manual:<target>:libraries-<group>:<hash>. The files of the base image (layer) stay in the group of their type.
+    manual:<target>:libraries-<group>:<hash>. The files of the base image (layer) and the vendored packages stay in
+    the group of their type. A vendored package does not count as a file of the base image.
     The summary comes from the fixed versions: the plan does not change it.
     """
     own_steps: OwnSteps
@@ -349,14 +362,19 @@ def _library_candidate(target: Target, group: str, members: list[Finding], local
     else:
         part, own_steps, prefix = f"libraries-{group}", build_file_steps, ""
         reason = "The files come from the image build: a newer source is a change of the Dockerfile."
-    base_files = [f for f in members if f.in_base_image]
-    own = [f for f in members if not f.in_base_image]
+    vendored = [f for f in members if f.vendored]
+    base_files = [f for f in members if f.in_base_image and not f.vendored]
+    own = [f for f in members if not f.in_base_image and not f.vendored]
     if base_files and not own:
         reason = "The files come from the base image: a removal or a new base image is a change of the Dockerfile."
+    if vendored and not own and not base_files:
+        reason = "The packages are copies inside another package: a removal of that package is a change of the " \
+                 "Dockerfile."
     steps: tuple[str, ...] = ()
     if local is not None:
         steps = ((own_steps(own, local) if own else ())
                  + (base_image_steps(base_files, local, base) if base_files else ())
+                 + (vendored_steps(vendored, "in the image", "the image") if vendored else ())
                  + library_tail(target, local, deployment))
     return Candidate(
         key=f"manual:{target.id}:{part}:{_hash(f'{f.package}={f.fixed}' for f in members)}",
@@ -364,9 +382,10 @@ def _library_candidate(target: Target, group: str, members: list[Finding], local
         finding_keys=tuple(finding_key(f) for f in members),
         risk=max_risk(*(f.risk for f in members)), impact=Impact.HIGH,
         reason=reason if local is not None else "The image is not in deployment.local_images of the configuration.",
-        default_summary=library_summary(_repository(target.image_ref) or target.name, prefix, own, base_files),
+        default_summary=library_summary(_repository(target.image_ref) or target.name, prefix, own, base_files,
+                                        vendored),
         steps=steps,
-        facts=library_facts(own, base_files, base),
+        facts=library_facts(own, base_files, base, vendored),
         fixed_summary=True,
     )
 

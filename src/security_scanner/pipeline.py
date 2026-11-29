@@ -208,7 +208,8 @@ class Pipeline:
         A registry error gives a check with the error: it does not stop the run.
         """
         checker = BaseImageChecker(self._registry)
-        in_base = {f.target_id for f in findings if f.fixable and f.in_base_image and not f.os_layer}
+        in_base = {f.target_id for f in findings if f.fixable and f.in_base_image and not f.os_layer
+                   and not f.vendored}
         return {t.id: checker.check(t.base_image) for t in targets
                 if t.kind is TargetKind.IMAGE and not t.digest_ref and t.base_image and t.id in in_base}
 

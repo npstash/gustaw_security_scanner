@@ -39,7 +39,9 @@ RUN apt-get update -q \
 
 COPY opt /opt
 WORKDIR /opt/gustaw/security_scanner
-RUN pip install -r requirements.txt
+# The service does not use pip at run time: the removal removes pip and its vendored copies from the image.
+RUN pip install -r requirements.txt \
+    && python -m pip uninstall -y -q pip
 
 # compose.yaml sets the user of the container and its HOME, a tmpfs.
 ENV SECURITY_SCANNER_COMMIT=${SECURITY_SCANNER_COMMIT}

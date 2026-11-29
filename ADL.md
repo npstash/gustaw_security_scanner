@@ -143,3 +143,4 @@
 - 20261129-21 Nestor a7c2907f0ea8 A major upgrade of the image postgres gets a dump of the databases with pg_dumpall before the upgrade and a restore into the new version after it
 - 20261129-22 Nestor a7c2907f0ea8 The upgrade step of an image states the kind of the upgrade: major if the first number of the tag changes, minor if the second changes, else patch; a tag without numbers gets no kind
 - 20261129-23 Nestor 479546ae6f67 An entry of the planner with an invalid risk or impact stays; the invalid field gets the value of the rules
+- 20261129-24 Nestor 6074273c39a4 A package that an SBOM in the target lists (Trivy AnalyzedBy sbom) is a vendored copy inside another package; it gets its own step that names the copies and the removal of the owner package, it is not a venv seed package and not a file of the base image, the summary names the copies, and the planner gets the fact that a pin does not change them

@@ -119,6 +119,9 @@ class Finding:
     locations: tuple[str, ...] = ()
     # True if the layer of the package is the first layer of the image: the package comes from the base image.
     in_base_image: bool = False
+    # True if an SBOM in the target lists the package, e.g. pip/_vendor/bom.cdx.json of pip (Trivy AnalyzedBy
+    # "sbom"): the package is a copy inside another package. A pin does not change it.
+    vendored: bool = False
 
     @property
     def risk(self) -> Risk:

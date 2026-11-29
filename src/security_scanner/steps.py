@@ -165,8 +165,21 @@ def library_tail(target: Target, local: LocalImage, d: DeploymentSettings) -> tu
     return (f"Run `./run.sh test` in `{build_folder(local)}`.", *_release(target, local, d))
 
 
+def vendored_steps(findings: list[Finding], where: str, source: str) -> tuple[str, ...]:
+    """The packages that an SBOM lists: copies inside another package. A pin does not change them.
+
+    ``where`` is e.g. "in the image" or "on nuc". ``source`` is e.g. "the image" or "the venv".
+    """
+    return (f"The packages {_bumps(findings)} are copies inside another package: an SBOM {where} lists them, e.g. "
+            f"`pip/_vendor/bom.cdx.json` of pip. A pin does not change them. Only a new release of that package fixes "
+            f"them. If the service does not need that package, remove it from {source}.",)
+
+
 def python_library_steps(findings: list[Finding], local: LocalImage) -> tuple[str, ...]:
-    """The Python packages of the project build: the project pins them. The venv seed packages get a new pin."""
+    """The Python packages of the project build: the project pins them. The venv seed packages get a new pin.
+
+    The caller removes the vendored findings: see vendored_steps.
+    """
     folder = build_folder(local)
     pinned = [f for f in findings if f.package not in SEED_PACKAGES]
     seed = [f for f in findings if f.package in SEED_PACKAGES]
@@ -235,20 +248,38 @@ def _join(items: list[str]) -> str:
     return " and ".join([", ".join(shown[:-1]), shown[-1]]) if len(shown) > 1 else "".join(shown)
 
 
-def library_summary(image: str, prefix: str, own: list[Finding], base: list[Finding]) -> str:
+def _vendored_part(prefix: str, vendored: list[Finding]) -> str:
+    """E.g. "copies of certifi and urllib3 inside another package (e.g. pip)"."""
+    return f"copies of {_join([f'{prefix}{b.package}' for b in bumps(vendored)])} inside another package (e.g. pip)"
+
+
+def _parts(parts: list[str], where: str) -> str:
+    """The parts of a summary and the place: "A where", "A, and B, where", "A, B, and C, where"; the first letter
+    in upper case. No parts give "Update the packages where"."""
+    if not parts:
+        parts = ["update the packages"]
+    joined = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])}, and {parts[-1]},"
+    text = f"{joined} {where}"
+    return text[:1].upper() + text[1:]
+
+
+def library_summary(image: str, prefix: str, own: list[Finding], base: list[Finding],
+                    vendored: list[Finding] | None = None) -> str:
     """The summary of a library fix, from the fixed versions, e.g. "Raise aiohttp to 3.14.4 in the x image".
 
-    ``prefix`` names the language of the packages, e.g. "Go "; empty for none.
+    ``prefix`` names the language of the packages, e.g. "Go "; empty for none. ``vendored``: the findings of the
+    packages that an SBOM lists.
     """
     parts: list[str] = []
     if own:
-        parts.append("Raise " + _join([f"{prefix}{b.package} to {b.fixed}" for b in bumps(own)]))
+        parts.append("raise " + _join([f"{prefix}{b.package} to {b.fixed}" for b in bumps(own)]))
     if base:
         files = _join(_paths(base)) or "the files"
         versions = ", ".join(f"{prefix}{b.package} {b.installed} → {b.fixed}" for b in bumps(base)[:SUMMARY_ITEMS])
-        parts.append(f"{'r' if parts else 'R'}emove or update {files} ({versions}) of the base image")
-    joined = parts[0] if len(parts) == 1 else f"{parts[0]}, and {parts[1]},"
-    return f"{joined} in the {image} image"[:200]
+        parts.append(f"remove or update {files} ({versions}) of the base image")
+    if vendored:
+        parts.append(_vendored_part(prefix, vendored))
+    return _parts(parts, f"in the {image} image")[:200]
 
 
 def snapshot_steps(target: Target, local: LocalImage, d: DeploymentSettings, snapshot: str) -> tuple[str, ...]:
@@ -300,19 +331,24 @@ def _host_paths(findings: list[Finding]) -> list[str]:
 
 
 def venv_seed(finding: Finding) -> bool:
-    """True for a venv seed package (pip, setuptools, wheel) of the Python types in a `.venv` folder."""
-    return (finding.package in SEED_PACKAGES and finding.package_type in PYTHON_PACKAGE_TYPES
+    """True for a venv seed package (pip, setuptools, wheel) of the Python types in a `.venv` folder.
+
+    A vendored package is not a seed package.
+    """
+    return (not finding.vendored and finding.package in SEED_PACKAGES and finding.package_type in PYTHON_PACKAGE_TYPES
             and any(VENV in host_path(path).split("/") for path in _paths([finding])))
 
 
 def host_library_steps(findings: list[Finding], d: DeploymentSettings) -> tuple[str, ...]:
     """The library packages of the host, e.g. pip in a venv: the steps name the fixed versions and the paths.
 
-    A venv seed package in a `.venv` folder gets a new pin in the project that makes the venv.
+    A venv seed package in a `.venv` folder gets a new pin in the project that makes the venv. A vendored package
+    gets the steps of vendored_steps.
     """
     fixable = [f for f in findings if f.fixable]
+    vendored = [f for f in fixable if f.vendored]
     seed = [f for f in fixable if venv_seed(f)]
-    other = [f for f in fixable if not venv_seed(f)]
+    other = [f for f in fixable if not venv_seed(f) and not f.vendored]
     steps: list[str] = []
     for venv in _host_paths(seed):
         pins = ", ".join(f"`{b.package}=={b.fixed}`" for b in bumps([f for f in seed if venv in _host_paths([f])]))
@@ -324,9 +360,16 @@ def host_library_steps(findings: list[Finding], d: DeploymentSettings) -> tuple[
         where = f" The paths: {_listed(paths)}." if paths else " The Trivy report of the host gives the paths."
         steps.append(f"On {d.host_name}: update these packages with the tool that installed them (pip, npm, …): "
                      f"{_bumps(other)}.{where}")
+    if vendored:
+        steps += vendored_steps(vendored, f"on {d.host_name}", "the venv")
     return tuple(steps)
 
 
 def host_library_summary(host: str, findings: list[Finding]) -> str:
     """The summary of a library fix of the host, from the fixed versions, e.g. "Raise pip to 26.2.0 on nuc"."""
-    return f"Raise {_join([f'{b.package} to {b.fixed}' for b in bumps(findings)])} on {host}"[:200]
+    own = bumps([f for f in findings if not f.vendored])
+    vendored = [f for f in findings if f.vendored]
+    parts = [f"raise {_join([f'{b.package} to {b.fixed}' for b in own])}"] if own else []
+    if vendored:
+        parts.append(_vendored_part("", vendored))
+    return _parts(parts, f"on {host}")[:200]

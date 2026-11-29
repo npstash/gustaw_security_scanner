@@ -110,7 +110,8 @@ def parse_report(target_id: str, text: str) -> list[Finding]:
     """The findings of a Trivy JSON report. The same package and vulnerability count one time.
 
     The locations of a finding are the files of each result with this package and vulnerability. A finding is in the
-    base image if the Layer.DiffID of each of its vulnerabilities is the first entry of Metadata.DiffIDs.
+    base image if the Layer.DiffID of each of its vulnerabilities is the first entry of Metadata.DiffIDs. A finding is
+    vendored if each of its packages has AnalyzedBy "sbom" in the Packages of its result: see _sbom_packages.
     """
     report = as_dict(json.loads(text), "report")
     base_layer = _base_layer(report)
@@ -119,6 +120,7 @@ def parse_report(target_id: str, text: str) -> list[Finding]:
         result = as_dict(result_raw, f"Results[{index}]")
         package_type = opt_str(result.get("Type"), "Type") or ""
         result_target = opt_str(result.get("Target"), "Target") or ""
+        sbom = _sbom_packages(result)
         for vuln_raw in as_list(result.get("Vulnerabilities"), "Vulnerabilities"):
             vuln = as_dict(vuln_raw, "Vulnerability")
             location = opt_str(vuln.get("PkgPath"), "PkgPath") or result_target
@@ -133,6 +135,7 @@ def parse_report(target_id: str, text: str) -> list[Finding]:
                 title=(opt_str(vuln.get("Title"), "Title") or "")[:200],
                 locations=(location,) if location else (),
                 in_base_image=base_layer != "" and _layer(vuln) == base_layer,
+                vendored=_vendored(vuln, sbom),
             )
             key = (finding.package, finding.vuln_id, finding.installed)
             earlier = findings.get(key)
@@ -143,7 +146,8 @@ def parse_report(target_id: str, text: str) -> list[Finding]:
                 if location and location not in locations:
                     locations = (*locations, location)
                 findings[key] = replace(earlier, locations=locations,
-                                        in_base_image=earlier.in_base_image and finding.in_base_image)
+                                        in_base_image=earlier.in_base_image and finding.in_base_image,
+                                        vendored=earlier.vendored and finding.vendored)
     return list(findings.values())
 
 
@@ -165,3 +169,60 @@ def _layer(vuln: dict[str, object]) -> str:
         return ""
     diff_id = layer.get("DiffID")
     return diff_id if isinstance(diff_id, str) else ""
+
+
+@dataclass(frozen=True)
+class SbomPackages:
+    """The packages of one result that an SBOM lists (AnalyzedBy "sbom"), by each key of a vulnerability.
+
+    ``uids``: Identifier.UID. ``ids``: ID, e.g. certifi@2026.6.17. ``names``: Name and Version.
+    ``known_uids``: the UID of each package of the result, also of a package from another analyzer.
+    """
+
+    uids: frozenset[str]
+    ids: frozenset[str]
+    names: frozenset[tuple[str, str]]
+    known_uids: frozenset[str]
+
+
+def _sbom_packages(result: dict[str, object]) -> SbomPackages:
+    """The packages of the result that an SBOM lists. A report without Packages gives none."""
+    uids: set[str] = set()
+    ids: set[str] = set()
+    names: set[tuple[str, str]] = set()
+    known: set[str] = set()
+    for index, package_raw in enumerate(as_list(result.get("Packages"), "Packages")):
+        package = as_dict(package_raw, f"Packages[{index}]")
+        uid = _uid(package.get("Identifier"))
+        if uid:
+            known.add(uid)
+        if package.get("AnalyzedBy") != "sbom":
+            continue
+        if uid:
+            uids.add(uid)
+        package_id = opt_str(package.get("ID"), "ID") or ""
+        if package_id:
+            ids.add(package_id)
+        names.add((opt_str(package.get("Name"), "Name") or "", opt_str(package.get("Version"), "Version") or ""))
+    return SbomPackages(frozenset(uids), frozenset(ids), frozenset(names), frozenset(known))
+
+
+def _vendored(vuln: dict[str, object], sbom: SbomPackages) -> bool:
+    """True if the package of the vulnerability is in the SBOM packages: by PkgIdentifier.UID, else by PkgID, else by
+    PkgName and InstalledVersion. A UID of another package of the result does not use the fallback."""
+    uid = _uid(vuln.get("PkgIdentifier"))
+    if uid and uid in sbom.known_uids:
+        return uid in sbom.uids
+    package_id = opt_str(vuln.get("PkgID"), "PkgID") or ""
+    if package_id:
+        return package_id in sbom.ids
+    name = opt_str(vuln.get("PkgName"), "PkgName") or ""
+    return (name, opt_str(vuln.get("InstalledVersion"), "InstalledVersion") or "") in sbom.names
+
+
+def _uid(identifier: object) -> str:
+    """The UID of an Identifier or a PkgIdentifier, or empty."""
+    if not isinstance(identifier, dict):
+        return ""
+    uid = identifier.get("UID")
+    return uid if isinstance(uid, str) else ""

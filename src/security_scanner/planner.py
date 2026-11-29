@@ -38,6 +38,9 @@ Facts of a library fix of a local image:
 - "file of the project's build: <packages>": the project installs the packages. Rate the risk by the exposure.
 - "build tool, not run by the service: <packages>": the image build or the venv setup uses the packages. The
   service does not run them, so its exposure does not raise their risk. A library fix of the host also gets this fact.
+- "vendored copy listed by an SBOM (e.g. in pip): <packages>; a pin does not change them": the packages are copies
+  inside another package, usually pip, a build tool. Rate the risk by the use of that owner package, not by the
+  exposure of the container. A library fix of the host also gets this fact.
 In the effect, say what the change of these files does to the service.
 
 For each candidate, return one entry:
