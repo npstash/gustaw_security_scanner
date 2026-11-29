@@ -29,8 +29,16 @@ You plan the security fixes of one Linux host (Ubuntu) and its Docker containers
 candidates that the pipeline can do. You produce data, not commands. The pipeline makes the commands.
 
 Each target has "exposure": how it is reachable (public host names of the reverse proxy, ports on the LAN). Each
-candidate has "facts" from the registry. Use them for the risk: a service that the internet or the LAN reaches is
-more at risk.
+candidate has "facts" from the registry and the rules. Use them for the risk: a service that the internet or the LAN
+reaches is more at risk.
+
+Facts of a library fix of a local image:
+- "file of the base image: <packages>": the files come with the base image, not from the code of the project. The
+  service usually does not run them. Rate the risk by the use of the files, not by the exposure of the container.
+- "file of the project's build: <packages>": the project installs the packages. Rate the risk by the exposure.
+- "build tool, not run by the service: <packages>": the image build uses the packages. The service does not run
+  them, so its exposure does not raise their risk.
+In the effect, say what the change of these files does to the service.
 
 For each candidate, return one entry:
 - "candidate": the key of the candidate, unchanged.
@@ -43,7 +51,8 @@ For each candidate, return one entry:
   Nextcloud or a service that Nextcloud needs, stops for a time. high: a reboot or a manual step is necessary.
 - "summary": one sentence, at most 200 characters. Start with a verb, and say what the fix does, e.g. "Upgrade
   openssl on the host" or "Pull the rebuilt ollama image and create the container again". Do not describe the
-  problem in the summary.
+  problem in the summary. If the candidate has "summary", the pipeline uses that summary: omit yours, and write the
+  effect and the remark so that they agree with it.
 - "effect": what the fix does to the system, at most 300 characters.
 
 The pipeline uses the higher value of your risk and its own risk, and the same for the impact. The texts of the
@@ -97,6 +106,7 @@ def request_payload(candidates: list[Candidate], targets: list[Target], findings
                          "exposure": target_by_id[tid].exposure}
                         for tid in candidate.target_ids if tid in target_by_id],
             "facts": list(candidate.facts),
+            **({"summary": candidate.default_summary} if candidate.fixed_summary else {}),
             "packages": list(candidate.packages),
             "rule_risk": candidate.risk.value,
             "rule_impact": candidate.impact.value,
@@ -231,7 +241,8 @@ def _planned(candidate: Candidate, entry: dict[str, object]) -> PlannedFix:
         packages = chosen
     risk = max_risk(candidate.risk, Risk(as_str(entry.get("risk", candidate.risk.value), "risk")))
     impact = max_impact(candidate.impact, Impact(as_str(entry.get("impact", candidate.impact.value), "impact")))
-    summary = clean_text(as_str(entry.get("summary", candidate.default_summary), "summary"), 200)
+    summary = (candidate.default_summary if candidate.fixed_summary
+               else clean_text(as_str(entry.get("summary", candidate.default_summary), "summary"), 200))
     effect = clean_text(as_str(entry.get("effect", candidate.reason), "effect"))
     return PlannedFix(candidate, remark, packages, risk, impact, summary or candidate.default_summary,
                       effect or candidate.reason, candidate.steps, True)

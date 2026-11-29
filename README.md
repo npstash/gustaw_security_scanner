@@ -19,6 +19,8 @@ One run does these steps:
    Caddyfile of `exposure.caddy_container`), tell how each target is reachable. They are facts for the plan.
 4. **Upstream.** For each registry image with fixes, the service asks the registry: is the same tag rebuilt, is
    there a newer tag? Trivy scans the new image. Only an image that fixes findings gives a fix. See "Upstream".
+   For a local image with findings in its base image, the service reads the digest of the base image tag. See
+   "Base image".
 5. **Candidates.** The rules in [candidates.py](src/security_scanner/candidates.py) make the fix candidates from the
    findings with a fixed version. Each candidate has a kind, a risk, an impact, and for a manual fix the exact steps.
    See "Risk and impact".
@@ -132,12 +134,21 @@ the commands (see "Docker and the host").
   `deployment.local_images.<image>.dockerfile` gives the path of the `Dockerfile` in the project.
 - The libraries of a local image get one manual fix for each group of their Trivy type (`Type` of the result):
   - Python packages (`python-pkg`, `pip`, `pipenv`, `poetry`, `uv`): raise the pins in `requirements.txt` or
-    `pyproject.toml`. The steps say "of each component" only if `dockerfile` is below `components/`. Key
-    `manual:<target>:libraries:<hash>`.
+    `pyproject.toml`. The venv seed packages `pip`, `setuptools` and `wheel` get a new pin in `requirements.txt`
+    instead: pip upgrades itself during the build. Key `manual:<target>:libraries:<hash>`.
   - Go binaries (`gobinary`): the steps name the files in the image and the fixed module versions. They come from the
     image build: raise their source in the `Dockerfile`. Key `manual:<target>:libraries-go:<hash>`.
   - Each other type, e.g. `node-pkg` or `jar`: the steps name the files and the fixed versions. Raise their source in
     the `Dockerfile`. Key `manual:<target>:libraries-<type>:<hash>`.
+  - A file of the base image stays in the group of its type. Its steps: remove the file in the `Dockerfile`, or raise
+    the base image. See "Base image".
+  - The steps name the folder of `dockerfile`, e.g. `components/broker_service`: this folder builds the image. They
+    end with `./run.sh test` in this folder, then the release.
+  - The fixed version of a finding is the lowest fixed version on the major.minor line of the installed version.
+    If the line has none, it is the highest fixed version. The fixed version of a package is the highest of its
+    findings. A final release comes before a pre-release. `packaging.version` compares the versions.
+  - The rules write the summary from the fixed versions, e.g. "Raise aiohttp to 3.14.4 in the claude_server image".
+    The plan does not change it.
   - A fix of an earlier run with another key, e.g. a fix of a mixed group, becomes Superseded.
 - A package of one kernel version, e.g. `linux-headers-7.0.0-43-generic`, never gets a newer version. A kernel fix
   upgrades the kernel meta packages of its flavour instead: `linux-generic`, `linux-image-generic`,
@@ -167,6 +178,21 @@ For an image from a registry, with fixable findings, Nextcloud AIO included:
 
 The registry gives an anonymous token. The service reads only manifests and tag lists.
 
+## Base image
+
+A library finding of a local image is in the base image if its Trivy `Layer.DiffID` is the first entry of
+`Metadata.DiffIDs`. The `Dockerfile` of a local project gives the base image as `ARG BASE_IMAGE=<name>:<tag>@<digest>`,
+and the label `gustaw.base.image` records it (from `list-images` of hostops).
+
+For a local image with findings in its base image, the service asks the registry for the digest of `<name>:<tag>`.
+Each base reference gets one request in a run. The steps of the fix:
+
+| Registry result | Steps |
+| --- | --- |
+| Another digest | Set `BASE_IMAGE` to the new digest (not scanned), or remove the files |
+| The same digest | No newer base image yet: remove the files, or raise `BASE_IMAGE` later |
+| No label, or a registry error | Remove the files, or raise the digest of `FROM` later. A registry error is a warning in the log |
+
 ## Plan
 
 An agent of the Agent Broker makes the plan. `planner.models` lists the models that the scanner can use, as
@@ -189,6 +215,9 @@ this certificate. The deployment project gives the file.
   without a plan of the agent.
 - The agent cannot remove a fix. A skip becomes a remark, and the fix stays listed.
 - The agent does not write the manual steps. The rules make them from the facts.
+- The facts of a library fix say if a package is a file of the base image or of the project's build, and if it is a
+  build tool that the service does not run. The agent rates the risk with them.
+- The agent does not write the summary of a library fix of a local image: the request gives it.
 - `results/<run>/plan-request-<batch>.txt` and `plan-reply-<batch>-<attempt>.txt` keep the requests and the replies,
   for an audit. A batch has one retry.
 - The client library of the Agent Broker is a dependency: `update.sh` copies it from the clone of

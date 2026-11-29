@@ -7,6 +7,7 @@ from .host import ContainerInfo, HostAccess, HostError, ImageInfo
 from .models import ComposeRef, ScanMethod, Target, TargetKind
 
 HOST_TARGET_ID = "host"
+BASE_IMAGE_LABEL = "gustaw.base.image"  # the base image of a local build: <name>:<tag>@sha256:<digest>
 
 
 class InventoryError(RuntimeError):
@@ -67,6 +68,7 @@ def collect(host: HostAccess) -> list[Target]:
             containers=names,
             compose=compose,
             ports=ports,
+            base_image=info.labels.get(BASE_IMAGE_LABEL, "") if info is not None else "",
         ))
     return targets
 

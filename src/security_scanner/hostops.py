@@ -204,7 +204,8 @@ class HostopsHost(HostAccess):
         for item in result:
             if isinstance(item, dict) and item.get("Id") in wanted:
                 image_id = str(item["Id"])
-                images[image_id] = ImageInfo(image_id, _texts(item.get("RepoTags")), _texts(item.get("RepoDigests")))
+                images[image_id] = ImageInfo(image_id, _texts(item.get("RepoTags")), _texts(item.get("RepoDigests")),
+                                             _labels(item.get("Labels")))
         return images
 
     def run_container(self, run: ContainerRun) -> CommandResult:

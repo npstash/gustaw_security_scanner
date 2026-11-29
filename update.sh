@@ -70,7 +70,7 @@ main() {
     fi
     local -a build_args=()
     [[ $pull -eq 0 ]] || build_args+=("--pull")
-    if [[ $pull -eq 1 ]] && git_ show HEAD:Dockerfile | grep -qE '^FROM[[:space:]]+[^[:space:]]+@sha256:'; then
+    if [[ $pull -eq 1 ]] && git_ show HEAD:Dockerfile | grep -qE '^(FROM[[:space:]]+|ARG[[:space:]]+BASE_IMAGE=)[^[:space:]]+@sha256:'; then
         printf 'update: warning: the Dockerfile pins the base image with a digest: --pull has no effect\n' >&2
     fi
     act docker build "${build_args[@]}" -t "$SERVICE:$commit" -t "$SERVICE:latest" \

@@ -109,9 +109,11 @@ class TrivyScanner:
 def parse_report(target_id: str, text: str) -> list[Finding]:
     """The findings of a Trivy JSON report. The same package and vulnerability count one time.
 
-    The locations of a finding are the files of each result with this package and vulnerability.
+    The locations of a finding are the files of each result with this package and vulnerability. A finding is in the
+    base image if the Layer.DiffID of each of its vulnerabilities is the first entry of Metadata.DiffIDs.
     """
     report = as_dict(json.loads(text), "report")
+    base_layer = _base_layer(report)
     findings: dict[tuple[str, str, str], Finding] = {}
     for index, result_raw in enumerate(as_list(report.get("Results"), "Results")):
         result = as_dict(result_raw, f"Results[{index}]")
@@ -130,11 +132,36 @@ def parse_report(target_id: str, text: str) -> list[Finding]:
                 severity=opt_str(vuln.get("Severity"), "Severity") or "UNKNOWN",
                 title=(opt_str(vuln.get("Title"), "Title") or "")[:200],
                 locations=(location,) if location else (),
+                in_base_image=base_layer != "" and _layer(vuln) == base_layer,
             )
             key = (finding.package, finding.vuln_id, finding.installed)
             earlier = findings.get(key)
             if earlier is None:
                 findings[key] = finding
-            elif location and location not in earlier.locations:
-                findings[key] = replace(earlier, locations=(*earlier.locations, location))
+            else:
+                locations = earlier.locations
+                if location and location not in locations:
+                    locations = (*locations, location)
+                findings[key] = replace(earlier, locations=locations,
+                                        in_base_image=earlier.in_base_image and finding.in_base_image)
     return list(findings.values())
+
+
+def _base_layer(report: dict[str, object]) -> str:
+    """The DiffID of the first layer of the image: Metadata.DiffIDs[0]. Empty for a report without layers."""
+    metadata = report.get("Metadata")
+    if not isinstance(metadata, dict):
+        return ""
+    diff_ids = metadata.get("DiffIDs")
+    if not isinstance(diff_ids, list) or not diff_ids or not isinstance(diff_ids[0], str):
+        return ""
+    return diff_ids[0]
+
+
+def _layer(vuln: dict[str, object]) -> str:
+    """The Layer.DiffID of a vulnerability, or empty."""
+    layer = vuln.get("Layer")
+    if not isinstance(layer, dict):
+        return ""
+    diff_id = layer.get("DiffID")
+    return diff_id if isinstance(diff_id, str) else ""

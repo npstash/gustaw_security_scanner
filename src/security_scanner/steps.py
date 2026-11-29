@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import posixpath
+from dataclasses import dataclass
 
 from .config import DeploymentSettings, LocalImage
 from .models import Finding, Target
 from .registry import ImageName
+from .upstream import BaseImageCheck
+from .versions import compare, fix_version
 
 MAX_PACKAGES = 12
+GO_TYPES = frozenset({"gobinary"})
 
 
 def deploy_folder(target: Target) -> str:
@@ -50,80 +54,167 @@ def tag_steps(target: Target, image: ImageName, new_tag: str, d: DeploymentSetti
     return tuple(steps)
 
 
-def _bumps(findings: list[Finding]) -> str:
-    """The fixed version of each package: e.g. "`requests` 2.31.0 → 2.32.4", and a note if the list is long."""
-    bumps: dict[str, tuple[str, str]] = {}
+SEED_PACKAGES = frozenset({"pip", "setuptools", "wheel"})  # the venv seed of `python3 -m venv` (ensurepip)
+SUMMARY_ITEMS = 4  # the packages or files that a summary names
+
+
+@dataclass(frozen=True)
+class Bump:
+    """The fixed version of one package: the highest of the fixed versions that its findings need."""
+
+    package: str
+    installed: str
+    fixed: str
+
+
+def bumps(findings: list[Finding]) -> list[Bump]:
+    """The fixed version of each package of the library findings, sorted by the package.
+
+    Each finding gives the fixed version of the release line of the installed version. The highest of these
+    versions fixes each finding of the package.
+    """
+    result: dict[str, Bump] = {}
     for finding in findings:
         if finding.fixable and not finding.os_layer:
-            old = bumps.get(finding.package)
-            if old is None or finding.fixed > old[1]:
-                bumps[finding.package] = (finding.installed, finding.fixed)
-    items = sorted(bumps.items())[:MAX_PACKAGES]
-    listed = ", ".join(f"`{name}` {old} → {new}" for name, (old, new) in items)
-    more = f" and {len(bumps) - MAX_PACKAGES} more (see the Trivy report)" if len(bumps) > MAX_PACKAGES else ""
+            fixed = fix_version(finding.installed, finding.fixed)
+            old = result.get(finding.package)
+            if old is None or compare(fixed, old.fixed) > 0:
+                result[finding.package] = Bump(finding.package, finding.installed, fixed)
+    return [result[name] for name in sorted(result)]
+
+
+def _bumps(findings: list[Finding]) -> str:
+    """The fixed version of each package: e.g. "`requests` 2.31.0 → 2.32.4", and a note if the list is long."""
+    items = bumps(findings)
+    listed = ", ".join(f"`{b.package}` {b.installed} → {b.fixed}" for b in items[:MAX_PACKAGES])
+    more = f" and {len(items) - MAX_PACKAGES} more (see the Trivy report)" if len(items) > MAX_PACKAGES else ""
     return listed + more
 
 
-def _files(findings: list[Finding]) -> str:
-    """The files of the findings as paths in the image, e.g. "`/usr/local/bin/hostops`".
+def _paths(findings: list[Finding]) -> list[str]:
+    """The files of the findings as paths in the image, sorted. A location without a slash is the name of a
+    language, e.g. Python, not a file."""
+    return sorted({path if path.startswith("/") else f"/{path}" for f in findings for path in f.locations
+                   if "/" in path})
 
-    A location without a slash is the name of a language, e.g. Python, not a file.
-    """
-    paths = sorted({path if path.startswith("/") else f"/{path}" for f in findings for path in f.locations
-                    if "/" in path})
+
+def _files(findings: list[Finding]) -> str:
+    """The files of the findings as paths in the image, e.g. "`/usr/local/bin/hostops`"."""
+    paths = _paths(findings)
     if not paths:
         return "(the Trivy report gives the paths)"
     more = f" and {len(paths) - MAX_PACKAGES} more (see the Trivy report)" if len(paths) > MAX_PACKAGES else ""
     return ", ".join(f"`{path}`" for path in paths[:MAX_PACKAGES]) + more
 
 
-def _has_components(local: LocalImage) -> bool:
-    """True if the project has components. The scanner cannot see the project: only a Dockerfile in components/
-    shows them."""
-    return local.dockerfile.startswith("components/")
+def build_folder(local: LocalImage) -> str:
+    """The folder that builds the image: the folder of its Dockerfile, e.g. a component of the project."""
+    folder = posixpath.dirname(local.dockerfile)
+    return posixpath.join(local.project_folder, folder) if folder else local.project_folder
+
+
+def _dockerfile(local: LocalImage) -> str:
+    return f"{local.project_folder}/{local.dockerfile}"
+
+
+def _stdlib(findings: list[Finding]) -> str:
+    return (" The module `stdlib` is the Go version that built the binary."
+            if any(f.package == "stdlib" and f.package_type in GO_TYPES for f in findings) else "")
 
 
 def _release(target: Target, local: LocalImage, d: DeploymentSettings) -> tuple[str, ...]:
     return (f"Commit and push `{local.project_folder}`.", _deploy(d, local.deploy_folder), _check(target))
 
 
-def python_library_steps(target: Target, findings: list[Finding], local: LocalImage, d: DeploymentSettings
-                         ) -> tuple[str, ...]:
-    """The Python packages of a local image: the project pins them."""
-    where = " of each component" if _has_components(local) else ""
-    test = (f"Run `./run.sh test` in each changed component of `{local.project_folder}`." if where
-            else f"Run `./run.sh test` in `{local.project_folder}`.")
-    return (
-        f"In the workspace, in `{local.project_folder}`: raise the pins in `requirements.txt` or `pyproject.toml`"
-        f"{where}: {_bumps(findings)}. A package that is not pinned comes from another package: raise that one.",
-        test,
-        *_release(target, local, d),
-    )
+def library_tail(target: Target, local: LocalImage, d: DeploymentSettings) -> tuple[str, ...]:
+    """The steps after each change of the libraries: the tests, then the release."""
+    return (f"Run `./run.sh test` in `{build_folder(local)}`.", *_release(target, local, d))
 
 
-def go_binary_steps(target: Target, findings: list[Finding], local: LocalImage, d: DeploymentSettings
-                    ) -> tuple[str, ...]:
-    """The Go binaries of a local image: they come from the image build."""
-    dockerfile = f"{local.project_folder}/{local.dockerfile}"
-    stdlib = (" The module `stdlib` is the Go version that built the binary."
-              if any(f.package == "stdlib" for f in findings) else "")
+def python_library_steps(findings: list[Finding], local: LocalImage) -> tuple[str, ...]:
+    """The Python packages of the project build: the project pins them. The venv seed packages get a new pin."""
+    folder = build_folder(local)
+    pinned = [f for f in findings if f.package not in SEED_PACKAGES]
+    seed = [f for f in findings if f.package in SEED_PACKAGES]
+    steps: list[str] = []
+    if pinned:
+        steps.append(f"In the workspace, in `{folder}`: raise the pins in `requirements.txt` or `pyproject.toml`: "
+                     f"{_bumps(pinned)}. A package that is not pinned comes from another package: raise that one.")
+    if seed:
+        pins = ", ".join(f"`{b.package}=={b.fixed}`" for b in bumps(seed))
+        steps.append(f"In the workspace, in `{folder}`: add {pins} to `requirements.txt`. The venv seed "
+                     f"(`python3 -m venv`) installs these packages, not a pin: pip upgrades itself during the build.")
+    return tuple(steps)
+
+
+def go_binary_steps(findings: list[Finding], local: LocalImage) -> tuple[str, ...]:
+    """The Go binaries of the project build: they come from the image build."""
     return (
         f"The Go binaries {_files(findings)} come from the image build, e.g. a `COPY --from` of another image or a "
-        f"download. In the workspace, in `{dockerfile}`: raise their source to a version with these modules: "
-        f"{_bumps(findings)}.{stdlib}",
-        *_release(target, local, d),
+        f"download. In the workspace, in `{_dockerfile(local)}`: raise their source to a version with these modules: "
+        f"{_bumps(findings)}.{_stdlib(findings)}",
     )
 
 
-def build_file_steps(target: Target, findings: list[Finding], local: LocalImage, d: DeploymentSettings
-                     ) -> tuple[str, ...]:
-    """The packages of another type in a local image, e.g. node-pkg or jar: they come from the image build."""
-    dockerfile = f"{local.project_folder}/{local.dockerfile}"
+def build_file_steps(findings: list[Finding], local: LocalImage) -> tuple[str, ...]:
+    """The packages of another type in the project build, e.g. node-pkg or jar: they come from the image build."""
     return (
         f"The files {_files(findings)} come from the image build. In the workspace, raise their source in "
-        f"`{dockerfile}`. The fixed versions: {_bumps(findings)}.",
-        *_release(target, local, d),
+        f"`{_dockerfile(local)}`. The fixed versions: {_bumps(findings)}.",
     )
+
+
+def base_image_steps(findings: list[Finding], local: LocalImage, base: BaseImageCheck | None) -> tuple[str, ...]:
+    """The library files of the base image: remove them, or raise the base image.
+
+    ``base`` is the registry check of the label gustaw.base.image; None without the label.
+    """
+    dockerfile = _dockerfile(local)
+    paths = _paths(findings)[:MAX_PACKAGES]
+    remove = (f"remove them in `{dockerfile}`, e.g. `RUN rm -f {' '.join(paths)}`" if paths
+              else f"remove them in `{dockerfile}`")
+    first = (f"The files {_files(findings)} come from the base image: the `FROM` of `{dockerfile}`. The fixed "
+             f"versions: {_bumps(findings)}.{_stdlib(findings)}")
+    if base is not None and base.image is not None and base.newer:
+        new_ref = f"{base.image.with_tag(base.image.tag)}@{base.current}"
+        return (first,
+                f"Option 1: set `FROM`/`BASE_IMAGE` to `{new_ref}`. Not checked: the new image may still contain "
+                f"the finding.",
+                f"Option 2: if the service does not use these files, {remove}.")
+    if base is not None and base.image is not None and not base.error:
+        tag = base.image.with_tag(base.image.tag)
+        return (first,
+                f"The registry has no newer base image yet: `{tag}` still has the digest of `BASE_IMAGE`.",
+                f"Option 1: if the service does not use these files, {remove}.",
+                f"Option 2: raise `BASE_IMAGE` later: when the publisher ships a fix, set it to the new digest of "
+                f"`{tag}`.")
+    return (first,
+            f"Option 1: if the service does not use these files, {remove}.",
+            "Option 2: raise the digest of `FROM` when the publisher ships a fix.")
+
+
+def _join(items: list[str]) -> str:
+    """"a", "a and b", "a, b and c"; after SUMMARY_ITEMS items, "and N more"."""
+    shown = items[:SUMMARY_ITEMS]
+    if len(items) > SUMMARY_ITEMS:
+        return f"{', '.join(shown)} and {len(items) - SUMMARY_ITEMS} more"
+    return " and ".join([", ".join(shown[:-1]), shown[-1]]) if len(shown) > 1 else "".join(shown)
+
+
+def library_summary(image: str, prefix: str, own: list[Finding], base: list[Finding]) -> str:
+    """The summary of a library fix, from the fixed versions, e.g. "Raise aiohttp to 3.14.4 in the x image".
+
+    ``prefix`` names the language of the packages, e.g. "Go "; empty for none.
+    """
+    parts: list[str] = []
+    if own:
+        parts.append("Raise " + _join([f"{prefix}{b.package} to {b.fixed}" for b in bumps(own)]))
+    if base:
+        files = _join(_paths(base)) or "the files"
+        versions = ", ".join(f"{prefix}{b.package} {b.installed} → {b.fixed}" for b in bumps(base)[:SUMMARY_ITEMS])
+        parts.append(f"{'r' if parts else 'R'}emove or update {files} ({versions}) of the base image")
+    joined = parts[0] if len(parts) == 1 else f"{parts[0]}, and {parts[1]},"
+    return f"{joined} in the {image} image"[:200]
 
 
 def snapshot_steps(target: Target, local: LocalImage, d: DeploymentSettings, snapshot: str) -> tuple[str, ...]:

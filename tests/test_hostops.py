@@ -22,6 +22,7 @@ PROJECT = Path(__file__).resolve().parent.parent
 HOST_CACHE_HOME = "/home/gustaw/.cache"
 DIGEST = "sha256:" + "1" * 64
 LOCAL_ID = "sha256:" + "2" * 64
+BASE = "ubuntu:26.04@sha256:" + "d" * 64
 HOST = Target(id="host", kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS)
 
 
@@ -55,7 +56,8 @@ def inventory(fake: FakeHostops) -> None:
     ]
     fake.containers[1]["Names"] = ["/app", "/other/alias"]
     fake.images = [{"Id": DIGEST, "RepoTags": ["ollama/ollama:latest"], "RepoDigests": [f"ollama/ollama@{DIGEST}"]},
-                   {"Id": LOCAL_ID, "RepoTags": ["app:abc123"], "RepoDigests": []},
+                   {"Id": LOCAL_ID, "RepoTags": ["app:abc123"], "RepoDigests": [],
+                    "Labels": {"gustaw.base.image": BASE}},
                    {"Id": "sha256:" + "9" * 64, "RepoTags": ["unused:1"], "RepoDigests": []}]
 
 
@@ -70,6 +72,7 @@ def test_inventory_from_list_containers_and_list_images(fake: FakeHostops) -> No
     app = targets["app:abc123"]
     assert app.method is ScanMethod.ARCHIVE and app.image_id == LOCAL_ID and app.ports == ("host network",)
     assert app.containers == ("app",)
+    assert app.base_image == BASE and ollama.base_image == ""  # the label gustaw.base.image of list-images
     assert [r["op"] for r in fake.requests] == ["list-containers", "list-images"]
 
 
@@ -245,8 +248,11 @@ def test_the_compose_file_has_no_docker_socket() -> None:
 
 def test_the_image_has_no_docker_cli() -> None:
     dockerfile = (PROJECT / "Dockerfile").read_text()
-    assert [line for line in dockerfile.splitlines() if line.startswith("FROM ")] == [
-        line for line in dockerfile.splitlines() if line.startswith("FROM ubuntu:")]
+    lines = dockerfile.splitlines()
+    assert [line for line in lines if line.startswith("FROM ")] == ["FROM ${BASE_IMAGE}"]
+    assert [line for line in lines if line.startswith("ARG BASE_IMAGE")] == [
+        line for line in lines if line.startswith("ARG BASE_IMAGE=ubuntu:")] + ["ARG BASE_IMAGE"]
+    assert "LABEL gustaw.base.image=${BASE_IMAGE}" in lines
     assert "COPY --from" not in dockerfile and "docker-compose" not in dockerfile
 
 

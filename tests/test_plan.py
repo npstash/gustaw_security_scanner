@@ -194,7 +194,9 @@ def test_a_python_only_image_gets_the_pin_steps() -> None:
                                     lib("scanner", "urllib3", "python-pkg", fixed="2.5.0")])
     assert set(fixes) == {"libraries"}
     fix = fixes["libraries"]
-    assert fix.key.startswith("manual:scanner:libraries:") and fix.default_summary.startswith("Raise the pinned Python")
+    assert fix.key.startswith("manual:scanner:libraries:") and fix.fixed_summary
+    assert fix.default_summary == "Raise requests to 2 and urllib3 to 2.5.0 in the security_scanner image"
+    assert fix.facts == ("file of the project's build: requests, urllib3",)
     assert fix.steps[0] == ("In the workspace, in `projects/gustaw/gustaw_security_scanner`: raise the pins in "
                             "`requirements.txt` or `pyproject.toml`: `requests` 1 → 2, `urllib3` 1 → 2.5.0. A package "
                             "that is not pinned comes from another package: raise that one.")
@@ -204,13 +206,17 @@ def test_a_python_only_image_gets_the_pin_steps() -> None:
     assert "/home/u/repos/deployment_h/gustaw_security_scanner/deploy.sh" in fix.steps[3]
 
 
-def test_the_python_steps_name_the_components_only_for_a_project_with_components() -> None:
+def test_the_python_steps_name_the_component_that_builds_the_image() -> None:
     conf = settings()
     local = replace(conf.deployment.local_images["agent_broker"], dockerfile="components/broker_service/Dockerfile")
     conf = replace(conf, deployment=replace(conf.deployment, local_images={"agent_broker": local}))
     [fix] = build([BROKER], [lib("broker", "cryptography", "python-pkg")], conf, {})
-    assert "`pyproject.toml` of each component: `cryptography` 1 → 2." in fix.steps[0]
-    assert fix.steps[1] == "Run `./run.sh test` in each changed component of `projects/gustaw/gustaw_agent_broker`."
+    assert fix.steps[0].startswith("In the workspace, in `projects/gustaw/gustaw_agent_broker/components/"
+                                   "broker_service`: raise the pins in `requirements.txt` or `pyproject.toml`: "
+                                   "`cryptography` 1 → 2.")
+    assert fix.steps[1] == "Run `./run.sh test` in `projects/gustaw/gustaw_agent_broker/components/broker_service`."
+    assert "each component" not in " ".join(fix.steps)
+    assert fix.steps[2] == "Commit and push `projects/gustaw/gustaw_agent_broker`."
     [plain] = build([BROKER], [lib("broker", "cryptography", "python-pkg")], settings(), {})
     assert "component" not in " ".join(plain.steps)
 
@@ -221,15 +227,18 @@ def test_a_go_only_image_gets_the_steps_of_the_image_build() -> None:
         lib("scanner", "stdlib", "gobinary", "usr/local/bin/hostops", fixed="1.24.4")])
     assert set(fixes) == {"libraries-go"}
     fix = fixes["libraries-go"]
-    assert fix.key.startswith("manual:scanner:libraries-go:") and "Go binaries" in fix.default_summary
+    assert fix.key.startswith("manual:scanner:libraries-go:")
+    assert fix.default_summary == ("Raise Go golang.org/x/net to 0.38.0 and Go stdlib to 1.24.4 in the "
+                                   "security_scanner image")
     first = fix.steps[0]
     assert first.startswith("The Go binaries `/usr/bin/tool`, `/usr/local/bin/hostops` come from the image build, "
                             "e.g. a `COPY --from` of another image or a download.")
     assert "in `projects/gustaw/gustaw_security_scanner/Dockerfile`: raise their source" in first
     assert "`golang.org/x/net` 1 → 0.38.0, `stdlib` 1 → 1.24.4" in first and "Go version" in first
-    assert "requirements.txt" not in " ".join(fix.steps) and "run.sh test" not in " ".join(fix.steps)
-    assert fix.steps[1] == "Commit and push `projects/gustaw/gustaw_security_scanner`."
-    assert "deploy.sh" in fix.steps[2] and fix.steps[3].startswith("Check: ")
+    assert "requirements.txt" not in " ".join(fix.steps) and "base image" not in " ".join(fix.steps)
+    assert fix.steps[1] == "Run `./run.sh test` in `projects/gustaw/gustaw_security_scanner`."
+    assert fix.steps[2] == "Commit and push `projects/gustaw/gustaw_security_scanner`."
+    assert "deploy.sh" in fix.steps[3] and fix.steps[4].startswith("Check: ")
 
 
 def test_a_mixed_image_gets_one_fix_for_each_group() -> None:
@@ -259,10 +268,10 @@ def test_an_unknown_type_gets_the_generic_step() -> None:
     assert jar.steps[0] == ("The files `/opt/app/lib/log4j-core.jar` come from the image build. In the workspace, "
                             "raise their source in `projects/gustaw/gustaw_security_scanner/Dockerfile`. The fixed "
                             "versions: `log4j-core` 1 → 2.25.3.")
-    assert "jar packages" in jar.default_summary
+    assert jar.default_summary == "Raise log4j-core to 2.25.3 in the security_scanner image"
     unknown = fixes["libraries-unknown"]
     assert "(the Trivy report gives the paths)" in unknown.steps[0] and "`thing` 1 → 5" in unknown.steps[0]
-    assert unknown.steps[1].startswith("Commit and push ")
+    assert unknown.steps[1].startswith("Run `./run.sh test` in ") and unknown.steps[2].startswith("Commit and push ")
 
 
 def test_a_library_fix_of_an_image_without_a_project_has_no_steps() -> None:

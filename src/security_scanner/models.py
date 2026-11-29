@@ -99,6 +99,7 @@ class Target:
     compose: tuple[ComposeRef, ...] = ()
     ports: tuple[str, ...] = ()  # the published ports, e.g. 0.0.0.0:4096, or "host network"
     exposure: str = ""  # how the containers are reachable, for the planner
+    base_image: str = ""  # the label gustaw.base.image of a local image, e.g. ubuntu:26.04@sha256:...; else empty
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,8 @@ class Finding:
     # The files of the package in the target: PkgPath of Trivy, else the Target of its result, e.g.
     # usr/local/bin/hostops for a Go binary. Empty if Trivy gives none.
     locations: tuple[str, ...] = ()
+    # True if the layer of the package is the first layer of the image: the package comes from the base image.
+    in_base_image: bool = False
 
     @property
     def risk(self) -> Risk:
@@ -161,6 +164,7 @@ class Candidate:
     default_summary: str
     steps: tuple[str, ...] = ()  # the manual steps, exact commands where possible
     facts: tuple[str, ...] = ()  # facts for the planner, e.g. "the same tag was rebuilt upstream"
+    fixed_summary: bool = False  # true: the plan keeps default_summary and ignores the summary of the agent
 
 
 class ActionStatus(Enum):

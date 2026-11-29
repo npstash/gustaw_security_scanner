@@ -34,6 +34,7 @@ class ImageInfo:
     id: str
     repo_tags: tuple[str, ...]
     repo_digests: tuple[str, ...]
+    labels: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -28,7 +28,7 @@ from .planner import Plan, PlannedFix, Planner
 from .registry import Registry
 from .store import Store
 from .trivy import TrivyScanner
-from .upstream import ImageUpdate, UpstreamChecker
+from .upstream import BaseImageCheck, BaseImageChecker, ImageUpdate, UpstreamChecker
 
 log = logging.getLogger(__name__)
 QUEUED = (ActionStatus.APPROVED, ActionStatus.RUNNING)  # a new run does not touch these
@@ -76,7 +76,8 @@ class Pipeline:
             self._store.start_run(run_id, dry)
             log.info("run %s starts%s", run_id, " (dry run)" if dry else "")
             scan = self._collect(run_id)
-        candidates = build(scan.targets, scan.findings, self._settings, scan.updates, self._running_kernel())
+        candidates = build(scan.targets, scan.findings, self._settings, scan.updates, self._running_kernel(),
+                           scan.bases)
         summary = Summary(run_id=run_id, dry_run=dry, scanned=len(scan.scanned),
                           failed=[f.split(":", 1)[0] for f in scan.failed])
         summary.waiting_upstream = sum(1 for c in candidates if c.kind is FixKind.WAITING)
@@ -99,7 +100,8 @@ class Pipeline:
         """Scan the targets, add their exposure, and check the registries."""
         targets, findings, failed, scanned = self._scan(run_id)
         targets = annotate(targets, self._host, self._settings.exposure)
-        return Scan(targets, findings, failed, scanned, self._upstream(targets, findings))
+        return Scan(targets, findings, failed, scanned, self._upstream(targets, findings),
+                    self._base_images(targets, findings))
 
     def _select(self, candidates: list[Candidate], dry: bool,
                 summary: Summary) -> tuple[list[Candidate], list[FixAction]]:
@@ -199,6 +201,16 @@ class Pipeline:
             if target.kind is TargetKind.IMAGE and target.digest_ref and target.id in with_fixes:
                 updates[target.id] = checker.check(target, findings)
         return updates
+
+    def _base_images(self, targets: list[Target], findings: list[Finding]) -> dict[str, BaseImageCheck]:
+        """The registry check of the base image of each local image with fixable library findings in its base image.
+
+        A registry error gives a check with the error: it does not stop the run.
+        """
+        checker = BaseImageChecker(self._registry)
+        in_base = {f.target_id for f in findings if f.fixable and f.in_base_image and not f.os_layer}
+        return {t.id: checker.check(t.base_image) for t in targets
+                if t.kind is TargetKind.IMAGE and not t.digest_ref and t.base_image and t.id in in_base}
 
     def _scan(self, run_id: str) -> tuple[list[Target], list[Finding], list[str], list[str]]:
         failed: list[str] = []
@@ -319,6 +331,7 @@ class Scan:
     failed: list[str]  # "<target>: <error>" of each target that the run could not scan
     scanned: list[str]  # the IDs of the scanned targets
     updates: dict[str, ImageUpdate]
+    bases: dict[str, BaseImageCheck]  # the base image check of each local image with findings in its base image
 
 
 def _settled(last: FixAction, kind: FixKind) -> bool:

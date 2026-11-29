@@ -13,9 +13,10 @@ from dataclasses import dataclass
 from .config import DeploymentSettings, LocalImage, Settings
 from .models import Candidate, Finding, FixKind, Impact, Risk, Target, TargetKind, finding_key, max_risk
 from .registry import RegistryError, parse_reference
-from .steps import (aio_steps, build_file_steps, go_binary_steps, host_library_steps, kernel_steps,
-                    python_library_steps, snapshot_steps, tag_steps)
-from .upstream import ImageUpdate
+from .steps import (SEED_PACKAGES, aio_steps, base_image_steps, build_file_steps, go_binary_steps,
+                    host_library_steps, kernel_steps, library_summary, library_tail, python_library_steps,
+                    snapshot_steps, tag_steps)
+from .upstream import BaseImageCheck, ImageUpdate
 
 APT_PACKAGE_TYPES = frozenset({"ubuntu", "debian"})
 KERNEL = re.compile(r"^linux(-(image|modules|headers|generic|signed|tools|cloud-tools|hwe|lowlatency)[a-z0-9.+-]*)?$")
@@ -34,8 +35,12 @@ def _hash(parts: Iterable[str]) -> str:
 
 
 def build(targets: list[Target], findings: list[Finding], settings: Settings,
-          updates: dict[str, ImageUpdate], running_kernel: str = "") -> list[Candidate]:
-    """The fix candidates. ``running_kernel``: the release of the host kernel, e.g. 7.0.0-44-generic; empty: unknown."""
+          updates: dict[str, ImageUpdate], running_kernel: str = "",
+          bases: dict[str, BaseImageCheck] | None = None) -> list[Candidate]:
+    """The fix candidates. ``running_kernel``: the release of the host kernel, e.g. 7.0.0-44-generic; empty: unknown.
+
+    ``bases``: the registry check of the base image of a local image, by target ID.
+    """
     by_target: dict[str, list[Finding]] = {}
     for finding in findings:
         if finding.fixable:
@@ -51,7 +56,7 @@ def build(targets: list[Target], findings: list[Finding], settings: Settings,
         elif target.image_ref.startswith(settings.docker.aio_image_prefix):
             aio_targets.append(target)
         elif not target.digest_ref:
-            result += _local_candidates(target, fixable, settings)
+            result += _local_candidates(target, fixable, settings, (bases or {}).get(target.id))
         else:
             result += _registry_candidates(target, fixable, settings, updates.get(target.id))
     return result + _aio_candidates(aio_targets, by_target, updates, settings)
@@ -250,7 +255,8 @@ def _repository(image_ref: str) -> str:
         return ""
 
 
-def _local_candidates(target: Target, fixable: list[Finding], settings: Settings) -> list[Candidate]:
+def _local_candidates(target: Target, fixable: list[Finding], settings: Settings,
+                      base: BaseImageCheck | None = None) -> list[Candidate]:
     """A local build. Its Dockerfile pins the OS packages to an apt snapshot, and the project pins the libraries:
     each fix is a change of the code."""
     local = settings.deployment.local_images.get(_repository(target.image_ref))
@@ -274,7 +280,7 @@ def _local_candidates(target: Target, fixable: list[Finding], settings: Settings
     for finding in lib_findings:
         groups.setdefault(library_group(finding.package_type), []).append(finding)
     for name in sorted(groups):
-        result.append(_library_candidate(target, name, groups[name], local, settings.deployment))
+        result.append(_library_candidate(target, name, groups[name], local, settings.deployment, base))
     return result
 
 
@@ -282,7 +288,7 @@ PYTHON_PACKAGE_TYPES = frozenset({"python-pkg", "pip", "pipenv", "poetry", "uv"}
 GO_BINARY_TYPES = frozenset({"gobinary"})
 PYTHON_GROUP = "python"
 GO_GROUP = "go"
-LibrarySteps = Callable[[Target, list[Finding], LocalImage, DeploymentSettings], tuple[str, ...]]
+OwnSteps = Callable[[list[Finding], LocalImage], tuple[str, ...]]
 
 
 def library_group(package_type: str) -> str:
@@ -294,34 +300,71 @@ def library_group(package_type: str) -> str:
     return re.sub(r"[^a-z0-9_.-]+", "-", package_type.lower()).strip("-") or "unknown"
 
 
+def _base_fact(base: BaseImageCheck | None) -> tuple[str, ...]:
+    if base is None or base.image is None:
+        return ()
+    tag = base.image.with_tag(base.image.tag)
+    if base.incomplete:
+        return (f"the base image label {base.reference} is incomplete: {base.error}; the registry was not asked",)
+    if base.error:
+        return (f"the registry check of the base image {tag} failed",)
+    if base.newer:
+        return (f"the registry has a newer digest of the base image {tag}; it is not scanned",)
+    return (f"the registry has no newer digest of the base image {tag}",)
+
+
+def library_facts(own: list[Finding], base_files: list[Finding], base: BaseImageCheck | None) -> tuple[str, ...]:
+    """The facts of a library fix for the planner: where the files come from, and which packages are build tools."""
+    facts: list[str] = []
+    if base_files:
+        facts.append(f"file of the base image: {', '.join(sorted({f.package for f in base_files}))}")
+        facts += _base_fact(base)
+    if own:
+        facts.append(f"file of the project's build: {', '.join(sorted({f.package for f in own}))}")
+    seed = sorted({f.package for f in [*own, *base_files] if f.package in SEED_PACKAGES and
+                   f.package_type in PYTHON_PACKAGE_TYPES})
+    if seed:
+        facts.append(f"build tool, not run by the service: {', '.join(seed)}")
+    return tuple(facts)
+
+
 def _library_candidate(target: Target, group: str, members: list[Finding], local: LocalImage | None,
-                       deployment: DeploymentSettings) -> Candidate:
+                       deployment: DeploymentSettings, base: BaseImageCheck | None = None) -> Candidate:
     """One manual fix for each group of the libraries of a local image.
 
     The key of the Python group is manual:<target>:libraries:<hash>. The key of each other group is
-    manual:<target>:libraries-<group>:<hash>.
+    manual:<target>:libraries-<group>:<hash>. The files of the base image (layer) stay in the group of their type.
+    The summary comes from the fixed versions: the plan does not change it.
     """
-    steps: LibrarySteps
+    own_steps: OwnSteps
     if group == PYTHON_GROUP:
-        part, steps = "libraries", python_library_steps
+        part, own_steps, prefix = "libraries", python_library_steps, ""
         reason = "The libraries are pinned in the project: new pins are a change of the code."
-        summary = f"Raise the pinned Python packages of {target.image_ref}"
     elif group == GO_GROUP:
-        part, steps = f"libraries-{group}", go_binary_steps
+        part, own_steps, prefix = f"libraries-{group}", go_binary_steps, "Go "
         reason = "The Go binaries come from the image build: a newer source is a change of the Dockerfile."
-        summary = f"Raise the source of the Go binaries of {target.image_ref}"
     else:
-        part, steps = f"libraries-{group}", build_file_steps
+        part, own_steps, prefix = f"libraries-{group}", build_file_steps, ""
         reason = "The files come from the image build: a newer source is a change of the Dockerfile."
-        summary = f"Raise the source of the {group} packages of {target.image_ref}"
+    base_files = [f for f in members if f.in_base_image]
+    own = [f for f in members if not f.in_base_image]
+    if base_files and not own:
+        reason = "The files come from the base image: a removal or a new base image is a change of the Dockerfile."
+    steps: tuple[str, ...] = ()
+    if local is not None:
+        steps = ((own_steps(own, local) if own else ())
+                 + (base_image_steps(base_files, local, base) if base_files else ())
+                 + library_tail(target, local, deployment))
     return Candidate(
         key=f"manual:{target.id}:{part}:{_hash(f'{f.package}={f.fixed}' for f in members)}",
         kind=FixKind.MANUAL, target_ids=(target.id,), packages=(),
         finding_keys=tuple(finding_key(f) for f in members),
         risk=max_risk(*(f.risk for f in members)), impact=Impact.HIGH,
         reason=reason if local is not None else "The image is not in deployment.local_images of the configuration.",
-        default_summary=summary,
-        steps=steps(target, members, local, deployment) if local is not None else (),
+        default_summary=library_summary(_repository(target.image_ref) or target.name, prefix, own, base_files),
+        steps=steps,
+        facts=library_facts(own, base_files, base),
+        fixed_summary=True,
     )
 
 

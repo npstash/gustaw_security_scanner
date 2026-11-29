@@ -1,6 +1,7 @@
 """What the registry offers for an image with fixable findings: the same tag rebuilt, or a newer tag.
 
 A Trivy scan of the new image shows which findings it fixes. A new image that fixes nothing gives no fix.
+For a local image, the registry gives the current digest of the tag of its base image. This digest is not scanned.
 """
 from __future__ import annotations
 
@@ -72,3 +73,52 @@ class UpstreamChecker:
             error = str(exc)
             log.warning("upstream %s: %s", target.image_ref, error)
         return ImageUpdate(target.id, image, rebuilt, rebuilt_fixes, patch, patch_fixes, other, error, major)
+
+
+@dataclass(frozen=True)
+class BaseImageCheck:
+    """The base image of a local image (its label gustaw.base.image), and the current digest of its tag."""
+
+    reference: str  # the value of the label, e.g. ubuntu:26.04@sha256:...
+    image: ImageName | None
+    pinned: str  # the digest of the label
+    current: str  # the digest of the tag in the registry; empty if unknown
+    error: str = ""
+    incomplete: bool = False  # True if the label has no digest or no tag: the registry was not asked
+
+    @property
+    def newer(self) -> bool:
+        """True if the registry has another digest of the tag."""
+        return self.current != "" and self.current != self.pinned
+
+
+class BaseImageChecker:
+    """The registry check of the base images. Each base reference gets one request in a run."""
+
+    def __init__(self, registry: Registry) -> None:
+        self._registry = registry
+        self._cache: dict[str, BaseImageCheck] = {}
+
+    def check(self, reference: str) -> BaseImageCheck:
+        if reference not in self._cache:
+            self._cache[reference] = self._check(reference)
+        return self._cache[reference]
+
+    def _check(self, reference: str) -> BaseImageCheck:
+        pinned = reference.split("@", 1)[1] if "@" in reference else ""
+        try:
+            image = parse_reference(reference)
+        except RegistryError as exc:
+            log.warning("base image %s: %s", reference, exc)
+            return BaseImageCheck(reference, None, pinned, "", str(exc))
+        if not pinned:
+            return BaseImageCheck(reference, image, "", "", "the label has no digest", incomplete=True)
+        if ":" not in reference.split("@", 1)[0].rsplit("/", 1)[-1]:
+            # Without a tag, parse_reference gives "latest": a check of that tag gives a wrong digest.
+            return BaseImageCheck(reference, image, pinned, "", "the label has no tag", incomplete=True)
+        try:
+            current = self._registry.digest(image, image.tag)
+        except RegistryError as exc:
+            log.warning("base image %s: %s", reference, exc)
+            return BaseImageCheck(reference, image, pinned, "", str(exc))
+        return BaseImageCheck(reference, image, pinned, current)
