@@ -1,4 +1,4 @@
-# Example of config.yaml. The deployed copy is ${HOST_CONFIG_HOME}/gustaw/security_scanner/config.yaml.
+# Example of config.yaml. The deployed copy is ${HOST_CONFIG_HOME}/gustaw_security_scanner/config.yaml.
 # Replace each <placeholder>. A deployment project keeps the copy of its host.
 
 # The daily scan, HH:MM in the local time of the host, or off (the default): no daily scan; `scan` runs one by hand.
@@ -26,7 +26,7 @@ mattermost:
   channel: my-team:security-alerts
   # The URL of the listener, as the Mattermost server reaches it.
   # Mattermost must allow it: ServiceSettings.AllowedUntrustedInternalConnections.
-  callback_url: http://security_scanner:8080/mattermost/action
+  callback_url: http://gustaw_security_scanner:8080/mattermost/action
   token_secret: mattermost_token
   # Mentioned in the summary when a scan finds a new critical fix that is not automatic. Empty: no mention.
   mention_on_critical: all
@@ -42,7 +42,7 @@ trivy:
 planner:
   url: https://<host>:38443
   # The certificate of the broker in the container. The client trusts only this certificate.
-  cert_file: /home/gustaw/security_scanner/.config/gustaw/security_scanner/agent_broker.crt
+  cert_file: /home/gustaw_security_scanner/.config/gustaw_security_scanner/agent_broker.crt
   # The settings of each agent of the broker: the only tools of a session (tool names of the agent), and the effort.
   agents:
     claude: {tools: [WebSearch, WebFetch], effort: medium}
@@ -51,7 +51,7 @@ planner:
   # `scan --model <agent:model>` uses another one for one run.
   models: [claude:<model>, claude:<model>]
   model: claude:<model>
-  workspace: security_scanner
+  workspace: gustaw_security_scanner
   batch: 5
   timeout_seconds: 1800
 
@@ -89,6 +89,6 @@ credentials:
   vault: <vault>
   vaultkeeper: /run/gustaw/vaultkeeper.sock
   secrets:
-    mattermost_token: {entry: "<vault system>", key: token, env: SECURITY_SCANNER_MATTERMOST_TOKEN}
-    broker_username: {entry: "<vault system>", key: username, env: SECURITY_SCANNER_BROKER_USERNAME}
-    broker_password: {entry: "<vault system>", key: password, env: SECURITY_SCANNER_BROKER_PASSWORD}
+    mattermost_token: {entry: "<vault system>", key: token, env: GUSTAW_SECURITY_SCANNER_MATTERMOST_TOKEN}
+    broker_username: {entry: "<vault system>", key: username, env: GUSTAW_SECURITY_SCANNER_BROKER_USERNAME}
+    broker_password: {entry: "<vault system>", key: password, env: GUSTAW_SECURITY_SCANNER_BROKER_PASSWORD}

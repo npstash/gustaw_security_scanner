@@ -5,13 +5,13 @@ import json
 from dataclasses import dataclass, field, replace
 from collections.abc import Callable
 
-from security_scanner.config import Settings, parse
-from security_scanner.host import (REBOOT_LINES, ComposeServices, ContainerInfo, ContainerRun, HostAccess, ImageInfo,
+from gustaw_security_scanner.config import Settings, parse
+from gustaw_security_scanner.host import (REBOOT_LINES, ComposeServices, ContainerInfo, ContainerRun, HostAccess, ImageInfo,
                                    Step, StepResult)
-from security_scanner.mattermost import Poster
-from security_scanner.planner import Asker, PlanError
-from security_scanner.registry import ImageName, Registry
-from security_scanner.runner import CommandResult
+from gustaw_security_scanner.mattermost import Poster
+from gustaw_security_scanner.planner import Asker, PlanError
+from gustaw_security_scanner.registry import ImageName, Registry
+from gustaw_security_scanner.runner import CommandResult
 
 Scan = Callable[[ContainerRun], CommandResult]
 Job = tuple[str, ...]  # an operation of a fix and its values, e.g. ("upgrade-packages", "openssl")
@@ -157,13 +157,13 @@ def settings(dry: bool = True) -> Settings:
         "schedule": "22:00",
         "approvers": ["nestor"],
         "mattermost": {"base_url": "http://mattermost:8065", "channel": "home-ops:security-alerts",
-                       "callback_url": "http://security_scanner:8080/mattermost/action"},
+                       "callback_url": "http://gustaw_security_scanner:8080/mattermost/action"},
         "trivy": {"image": DIGEST, "hidden_paths": ["/home", "/var/lib/docker"]},
         "deployment": {"workspace_folder": "projects/deployment_h", "host_clone": "/home/u/repos/deployment_h",
                        "host_name": "h",
-                       "local_images": {"agent_broker": {"project_folder": "projects/gustaw/gustaw_agent_broker",
+                       "local_images": {"gustaw_agent_broker": {"project_folder": "projects/gustaw/gustaw_agent_broker",
                                                          "deploy_folder": "gustaw_agent_broker"},
-                                        "security_scanner": {"project_folder": "projects/gustaw/gustaw_security_scanner",
+                                        "gustaw_security_scanner": {"project_folder": "projects/gustaw/gustaw_security_scanner",
                                                              "deploy_folder": "gustaw_security_scanner"}}},
         "exposure": {"caddy_container": "caddy", "caddyfile": "/etc/caddy/Caddyfile"},
         "planner": {"url": "https://h:38443", "cert_file": "/c/agent_broker.crt", "model": "claude:opus",

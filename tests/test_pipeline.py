@@ -7,17 +7,17 @@ from pathlib import Path
 
 from fakes import FakeAsker, FakeHost, FakePoster, FakeRegistry, settings, trivy_report
 
-from security_scanner.approvals import Approvals
-from security_scanner.config import Folders, LimitSettings
-from security_scanner.host import ContainerRun
-from security_scanner.executor import Executor
-from security_scanner.lock import HostLock
-from security_scanner.mattermost import scan_label
-from security_scanner.models import ActionStatus, FixAction, FixKind, Impact, Risk
-from security_scanner.pipeline import Pipeline
-from security_scanner.planner import PlanError, Planner
-from security_scanner.runner import CommandResult
-from security_scanner.store import Store
+from gustaw_security_scanner.approvals import Approvals
+from gustaw_security_scanner.config import Folders, LimitSettings
+from gustaw_security_scanner.host import ContainerRun
+from gustaw_security_scanner.executor import Executor
+from gustaw_security_scanner.lock import HostLock
+from gustaw_security_scanner.mattermost import scan_label
+from gustaw_security_scanner.models import ActionStatus, FixAction, FixKind, Impact, Risk
+from gustaw_security_scanner.pipeline import Pipeline
+from gustaw_security_scanner.planner import PlanError, Planner
+from gustaw_security_scanner.runner import CommandResult
+from gustaw_security_scanner.store import Store
 
 
 def agent_reply(text: str) -> str:
@@ -338,7 +338,7 @@ def test_a_run_replaces_the_summary_of_the_earlier_run_of_the_same_type(tmp_path
 
 def test_the_grouped_library_fixes_supersede_an_old_mixed_fix(tmp_path: Path) -> None:
     pipeline, store, poster, access = make(tmp_path)
-    access.add("security_scanner", "sha256:5", "security_scanner:latest", "security_scanner", "security_scanner")
+    access.add("gustaw_security_scanner", "sha256:5", "gustaw_security_scanner:latest", "gustaw_security_scanner", "gustaw_security_scanner")
     vuln = {"VulnerabilityID": "CVE-5", "PkgName": "requests", "InstalledVersion": "1", "FixedVersion": "2",
             "Severity": "HIGH"}
     local = json.dumps({"Results": [
@@ -346,7 +346,7 @@ def test_the_grouped_library_fixes_supersede_an_old_mixed_fix(tmp_path: Path) ->
         {"Target": "usr/local/bin/tool", "Type": "gobinary",
          "Vulnerabilities": [{**vuln, "VulnerabilityID": "CVE-6", "PkgName": "golang.org/x/net"}]}]})
     access.scan = lambda run: result(local if "--input" in run.args else json.dumps({"Results": []}))
-    target = "image-security_scanner-latest"
+    target = "image-gustaw_security_scanner-latest"
     old = FixAction(id="old", run_id="r0", key=f"manual:{target}:libraries:000000000000", kind=FixKind.MANUAL,
                     target_ids=(target,), packages=(), risk=Risk.HIGH, impact=Impact.HIGH, summary="mixed",
                     effect="e", manual_steps=(), finding_keys=(), status=ActionStatus.MANUAL,

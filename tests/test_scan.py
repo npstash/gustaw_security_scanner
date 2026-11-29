@@ -6,19 +6,19 @@ from pathlib import Path
 
 from fakes import FakeHost, settings, trivy_report
 
-from security_scanner.config import Folders
-from security_scanner.host import ContainerInfo, ContainerRun, ImageInfo
-from security_scanner.inventory import collect, image_ref_of
-from security_scanner.models import ScanMethod, Target, TargetKind
-from security_scanner.runner import CommandResult
-from security_scanner.trivy import TrivyScanner, parse_report
+from gustaw_security_scanner.config import Folders
+from gustaw_security_scanner.host import ContainerInfo, ContainerRun, ImageInfo
+from gustaw_security_scanner.inventory import collect, image_ref_of
+from gustaw_security_scanner.models import ScanMethod, Target, TargetKind
+from gustaw_security_scanner.runner import CommandResult
+from gustaw_security_scanner.trivy import TrivyScanner, parse_report
 
 HOST = Target(id="host", kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS)
 
 
 def folders(tmp_path: Path) -> Folders:
     return Folders(config=tmp_path / "c", data=tmp_path / "d", state=tmp_path / "s", cache=tmp_path / "k",
-                   trivy_cache="/hostcache/gustaw/security_scanner-trivy")
+                   trivy_cache="/hostcache/gustaw_security_scanner-trivy")
 
 
 def scanner(host: FakeHost, tmp_path: Path) -> TrivyScanner:
@@ -28,7 +28,7 @@ def scanner(host: FakeHost, tmp_path: Path) -> TrivyScanner:
 def test_inventory_groups_containers_by_image() -> None:
     host = FakeHost()
     host.add("ollama", "sha256:1", "ollama/ollama", "ollama", "ollama", digests=("ollama/ollama@sha256:" + "1" * 64,))
-    host.add("agent_broker", "sha256:2", "agent_broker:latest", "agent_broker", "broker")
+    host.add("gustaw_agent_broker", "sha256:2", "gustaw_agent_broker:latest", "gustaw_agent_broker", "broker")
     host.add("mattermost", "sha256:3", "mattermost/mattermost-team-edition:11.7.15", "mattermost", "server",
              digests=("mattermost/mattermost-team-edition@sha256:" + "3" * 64,))
     host.add("ollama2", "sha256:1", "ollama/ollama", "ollama", "ollama2")
@@ -37,7 +37,7 @@ def test_inventory_groups_containers_by_image() -> None:
     assert targets["ollama/ollama"].method is ScanMethod.REMOTE
     assert targets["ollama/ollama"].digest_ref.startswith("ollama/ollama@sha256:")
     assert targets["ollama/ollama"].containers == ("ollama", "ollama2")
-    assert targets["agent_broker:latest"].method is ScanMethod.ARCHIVE
+    assert targets["gustaw_agent_broker:latest"].method is ScanMethod.ARCHIVE
     assert targets["mattermost/mattermost-team-edition:11.7.15"].compose[0].service == "server"
 
 
@@ -54,7 +54,7 @@ def test_a_container_without_a_reference_gets_a_name_of_its_image() -> None:
 def test_host_scan_hides_paths_and_mounts_root_read_only(tmp_path: Path) -> None:
     run = scanner(FakeHost(), tmp_path).container(HOST)
     assert [(m.source, m.target, m.read_only) for m in run.mounts] == [
-        ("/hostcache/gustaw/security_scanner-trivy", "/home/trivy/.cache/trivy", False), ("/", "/host", True)]
+        ("/hostcache/gustaw_security_scanner-trivy", "/home/trivy/.cache/trivy", False), ("/", "/host", True)]
     assert run.empty_tmpfs == ("/host/home", "/host/var/lib/docker")
     assert run.network == "bridge" and run.args[0] == "rootfs" and run.args[-1] == "/host"
 
@@ -98,8 +98,8 @@ def test_an_image_that_the_registry_does_not_have_is_local(tmp_path: Path) -> No
         return CommandResult(argv, 0, trivy_report(("CVE-1", "x", "1", "2", "LOW")), "")
 
     host = FakeHost(scan=trivy)
-    target = Target(id="image-claude", kind=TargetKind.IMAGE, name="claude_server:latest", method=ScanMethod.REMOTE,
-                    image_ref="claude_server:latest", image_id="sha256:5", digest_ref="claude_server@sha256:5")
+    target = Target(id="image-claude", kind=TargetKind.IMAGE, name="gustaw_claude_server:latest", method=ScanMethod.REMOTE,
+                    image_ref="gustaw_claude_server:latest", image_id="sha256:5", digest_ref="gustaw_claude_server@sha256:5")
     result = scanner(host, tmp_path).scan(target)
     assert result.ok and result.target.method is ScanMethod.ARCHIVE and result.target.digest_ref == ""
     assert any(m.source == "image:sha256:5" for m in host.runs[-1].mounts)

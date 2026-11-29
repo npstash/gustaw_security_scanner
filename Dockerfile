@@ -1,6 +1,6 @@
 # Image of the security scanner.
 # The build context is .local_assets/build/ of the project: update.sh fills it with git archive of this project
-# into opt/gustaw/security_scanner/, and the client library of the Agent Broker into opt/gustaw/gustaw_agent_broker/.
+# into opt/gustaw_security_scanner/, and the client library of the Agent Broker into opt/gustaw_agent_broker/.
 # The image holds no secret, no vault and no part of maya-agent-kit.
 # A host with vaultkeeper mounts /run/gustaw (compose.override.yaml of the host); another host mounts the vault and the
 # vault tool beside the code.
@@ -16,14 +16,14 @@ LABEL gustaw.base.image=${BASE_IMAGE}
 
 ARG APT_SNAPSHOT=20261128T000000Z
 
-ARG SECURITY_SCANNER_COMMIT=unknown
+ARG GUSTAW_SECURITY_SCANNER_COMMIT=unknown
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
     PATH=/opt/venv/bin:$PATH \
-    PYTHONPATH=/opt/gustaw/security_scanner/src
+    PYTHONPATH=/opt/gustaw_security_scanner/src
 
 # Python in a venv.
 # ca-certificates from the live archive first: apt needs it for the HTTPS snapshot. A failed snapshot stops the build.
@@ -38,12 +38,12 @@ RUN apt-get update -q \
     && python3 -m venv /opt/venv
 
 COPY opt /opt
-WORKDIR /opt/gustaw/security_scanner
+WORKDIR /opt/gustaw_security_scanner
 # The service does not use pip at run time: the removal removes pip and its vendored copies from the image.
 RUN pip install -r requirements.txt \
     && python -m pip uninstall -y -q pip
 
 # compose.yaml sets the user of the container and its HOME, a tmpfs.
-ENV SECURITY_SCANNER_COMMIT=${SECURITY_SCANNER_COMMIT}
-ENTRYPOINT ["python", "-m", "security_scanner"]
+ENV GUSTAW_SECURITY_SCANNER_COMMIT=${GUSTAW_SECURITY_SCANNER_COMMIT}
+ENTRYPOINT ["python", "-m", "gustaw_security_scanner"]
 CMD ["serve"]

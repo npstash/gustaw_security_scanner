@@ -3,25 +3,27 @@
 #   update.sh [--override FILE]    pull the current branch, build the image from the committed code, run prepare.sh, start the container
 #   update.sh --no-up ...          do all steps except "docker compose up -d"
 #   update.sh --pull ...           build with the newest base image of the tag; no effect for a base image with a digest
+#   update.sh --purge ...          after the build, remove each image <service>:<commit> of an earlier build
 #   update.sh --dry-run ...        print the steps; run no git command and no Docker command that changes something
 # The script does not switch the branch. It never prints a secret. It stops at the first error with a non-zero exit code.
 set -euo pipefail
 
-SERVICE="security_scanner"
+SERVICE="gustaw_security_scanner"
 BROKER="gustaw_agent_broker"
 BROKER_CLIENT="components/client"
 
 main() {
-    local dry=0 up=1 pull=0 project step=0
+    local dry=0 up=1 pull=0 purge=0 project step=0
     local -a prepare_args=()
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --dry-run) dry=1; prepare_args+=("--dry-run"); shift ;;
             --no-up) up=0; shift ;;
             --pull) pull=1; shift ;;
+            --purge) purge=1; shift ;;
             --override) [[ $# -ge 2 ]] || { echo "update: --override needs a file" >&2; return 2; }
                 prepare_args+=("--override" "$(realpath "$2")"); shift 2 ;;
-            *) echo "usage: update.sh [--dry-run] [--no-up] [--pull] [--override FILE]" >&2; return 2 ;;
+            *) echo "usage: update.sh [--dry-run] [--no-up] [--pull] [--purge] [--override FILE]" >&2; return 2 ;;
         esac
     done
     project="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,21 +34,19 @@ main() {
     act() { if [[ $dry -eq 1 ]]; then printf 'update: would run: %s\n' "$*"; else "$@"; fi; }
     git_() { git -C "$project" "$@"; }
 
-    # The images <service>:<commit> of earlier builds. Keep the newest earlier one for a rollback.
+    # --purge: remove each image <service>:<commit> of an earlier build. <service>:latest and the current commit stay.
     # Docker does not remove an image that a container uses: such an image stays, with a warning.
-    remove_old_images() {
-        local current="$1" tag kept=0
+    purge_old_images() {
+        local current="$1" tag
         if [[ $dry -eq 1 ]]; then
-            printf 'update: would run: docker image rm of each %s:<commit> except %s and the newest earlier one\n' \
-                "$SERVICE" "$current"
+            printf 'update: would run: docker image rm of each %s:<commit> except latest and %s\n' "$SERVICE" "$current"
             return 0
         fi
         while IFS= read -r tag; do
             [[ "$tag" == "latest" || "$tag" == "$current" || "$tag" == "<none>" ]] && continue
-            if [[ $kept -eq 0 ]]; then kept=1; continue; fi
-            act docker image rm "$SERVICE:$tag" \
+            docker image rm "$SERVICE:$tag" \
                 || printf 'update: warning: a container uses %s:%s: it stays\n' "$SERVICE" "$tag" >&2
-        done < <(docker image ls "$SERVICE" --format '{{.CreatedAt}}|{{.Tag}}' | sort -r | cut -d'|' -f2)
+        done < <(docker image ls "$SERVICE" --format '{{.Tag}}')
     }
 
     # 1. The branch and the work tree.
@@ -65,7 +65,7 @@ main() {
 
     # 3. The Agent Broker: its client library goes into the image. dependencies.txt finds its clone.
     local broker_dir
-    broker_dir="$(python3 "$project/src/security_scanner/dependencies.py" "$BROKER" "$project")" \
+    broker_dir="$(python3 "$project/src/gustaw_security_scanner/dependencies.py" "$BROKER" "$project")" \
         || fail "the dependency $BROKER is missing. Clone it next to the project."
     printf 'update: dependency %s: %s\n' "$BROKER" "$broker_dir"
 
@@ -74,14 +74,14 @@ main() {
     commit="$(git_ rev-parse --short=12 HEAD)"
     note "build the image $SERVICE:$commit from the committed code"
     act rm -rf "$context"
-    act mkdir -p "$context/opt/gustaw/security_scanner" "$context/opt/gustaw/$BROKER"
+    act mkdir -p "$context/opt/gustaw_security_scanner" "$context/opt/$BROKER"
     if [[ $dry -eq 1 ]]; then
-        printf 'update: would run: git archive HEAD of the project into %s\n' "$context/opt/gustaw/security_scanner"
+        printf 'update: would run: git archive HEAD of the project into %s\n' "$context/opt/gustaw_security_scanner"
         printf 'update: would run: git archive HEAD %s of %s\n' "$BROKER_CLIENT" "$broker_dir"
     else
         # HEAD:<prefix>: only this project, also if it is a folder of a larger repository.
-        git_ archive "HEAD:$(git_ rev-parse --show-prefix)" | tar -x -C "$context/opt/gustaw/security_scanner"
-        git -C "$broker_dir" archive HEAD "$BROKER_CLIENT" | tar -x -C "$context/opt/gustaw/$BROKER"
+        git_ archive "HEAD:$(git_ rev-parse --show-prefix)" | tar -x -C "$context/opt/gustaw_security_scanner"
+        git -C "$broker_dir" archive HEAD "$BROKER_CLIENT" | tar -x -C "$context/opt/$BROKER"
         # One fixed time for all files: Docker then reuses the layers of files that did not change.
         find "$context" -exec touch -h -d @0 {} +
     fi
@@ -91,13 +91,15 @@ main() {
         printf 'update: warning: the Dockerfile pins the base image with a digest: --pull has no effect\n' >&2
     fi
     act docker build "${build_args[@]}" -t "$SERVICE:$commit" -t "$SERVICE:latest" \
-        --build-arg "SECURITY_SCANNER_COMMIT=$commit" \
-        -f "$context/opt/gustaw/security_scanner/Dockerfile" "$context"
+        --build-arg "GUSTAW_SECURITY_SCANNER_COMMIT=$commit" \
+        -f "$context/opt/gustaw_security_scanner/Dockerfile" "$context"
+
+    if [[ $purge -eq 1 ]]; then
+        note "remove the old images (--purge): keep $SERVICE:latest and $SERVICE:$commit"
+        purge_old_images "$commit"
+    fi
 
     # 5. The host folders, the deploy folder and .env.
-    note "remove the old images: keep $SERVICE:latest, $SERVICE:$commit and the newest earlier commit"
-    remove_old_images "$commit"
-
     note "prepare the deploy folder"
     "$project/prepare.sh" "${prepare_args[@]}" || fail "prepare.sh failed"
 

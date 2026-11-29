@@ -10,13 +10,13 @@ import yaml
 from fake_hostops import FakeHostops, Request, list_container
 from fakes import settings, trivy_report
 
-from security_scanner.config import Folders
-from security_scanner.executor import Executor
-from security_scanner.exposure import annotate
-from security_scanner.hostops import HostopsHost
-from security_scanner.inventory import collect
-from security_scanner.models import ActionStatus, FixAction, FixKind, Impact, Risk, ScanMethod, Target, TargetKind
-from security_scanner.trivy import TrivyScanner
+from gustaw_security_scanner.config import Folders
+from gustaw_security_scanner.executor import Executor
+from gustaw_security_scanner.exposure import annotate
+from gustaw_security_scanner.hostops import HostopsHost
+from gustaw_security_scanner.inventory import collect
+from gustaw_security_scanner.models import ActionStatus, FixAction, FixKind, Impact, Risk, ScanMethod, Target, TargetKind
+from gustaw_security_scanner.trivy import TrivyScanner
 
 PROJECT = Path(__file__).resolve().parent.parent
 HOST_CACHE_HOME = "/home/gustaw/.cache"
@@ -37,7 +37,7 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeHostop
 
 def folders(tmp_path: Path) -> Folders:
     return Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k",
-                   f"{HOST_CACHE_HOME}/gustaw/security_scanner-trivy")
+                   f"{HOST_CACHE_HOME}/gustaw_security_scanner-trivy")
 
 
 def action(kind: FixKind, packages: tuple[str, ...] = (), targets: tuple[str, ...] = ("host",)) -> FixAction:
@@ -89,7 +89,7 @@ def test_trivy_runs_through_run_container(fake: FakeHostops, tmp_path: Path) -> 
     assert request["op"] == "run-container" and request["network"] == "bridge" and request["timeout_s"] == 3600
     assert str(request["image"]).startswith("aquasec/trivy:0.76.2@sha256:") and "user" not in request
     assert request["mounts"] == [
-        {"source": f"{HOST_CACHE_HOME}/gustaw/security_scanner-trivy", "target": "/home/trivy/.cache/trivy",
+        {"source": f"{HOST_CACHE_HOME}/gustaw_security_scanner-trivy", "target": "/home/trivy/.cache/trivy",
          "mode": "rw"},
         {"source": "/", "target": "/host", "mode": "ro"}]
     assert request["tmpfs"] == ["/home/trivy", "/tmp", "/host/home", "/host/var/lib/docker"]
@@ -229,7 +229,7 @@ def test_the_project_grants_cover_each_request(fake: FakeHostops, tmp_path: Path
 def compose(name: str) -> dict[str, object]:
     loaded = yaml.safe_load((PROJECT / name).read_text())
     assert isinstance(loaded, dict)
-    service = loaded["services"]["security_scanner"]
+    service = loaded["services"]["gustaw_security_scanner"]
     assert isinstance(service, dict)
     return {str(k): v for k, v in service.items()}
 
@@ -242,7 +242,7 @@ def test_the_compose_file_has_no_docker_socket() -> None:
     assert service["read_only"] is True and "no-new-privileges:true" in security
     assert "group_add" not in service and "docker.sock" not in text and "DOCKER" not in text
     assert any(str(t).startswith("/tmp:") for t in tmpfs)
-    assert "security_scanner-trivy" in text and ".cache/gustaw/security_scanner\"" not in text
+    assert "gustaw_security_scanner-trivy" in text and ".cache/gustaw_security_scanner\"" not in text
     assert not (PROJECT / "compose.docker-socket.yaml").exists()
 
 
@@ -257,5 +257,5 @@ def test_the_image_has_no_docker_cli() -> None:
 
 
 def test_folders_give_the_host_folder_of_the_trivy_cache() -> None:
-    found = Folders.from_env({"HOME": "/h", "SECURITY_SCANNER_TRIVY_CACHE_DIR": "/c/gustaw/security_scanner-trivy"})
-    assert found.trivy_cache == "/c/gustaw/security_scanner-trivy" and found.cache == Path("/h/.cache/gustaw/security_scanner")
+    found = Folders.from_env({"HOME": "/h", "GUSTAW_SECURITY_SCANNER_TRIVY_CACHE_DIR": "/c/gustaw_security_scanner-trivy"})
+    assert found.trivy_cache == "/c/gustaw_security_scanner-trivy" and found.cache == Path("/h/.cache/gustaw_security_scanner")

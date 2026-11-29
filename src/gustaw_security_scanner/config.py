@@ -10,7 +10,7 @@ import yaml
 
 from .jsonutil import as_bool, as_dict, as_int, as_str, str_list
 
-APP_FOLDER = Path("gustaw") / "security_scanner"
+APP_FOLDER = Path("gustaw_security_scanner")
 CONFIG_FILE = "config.yaml"
 HOSTOPS_SOCKET = "/run/gustaw/hostops.sock"  # the default of docker.hostops
 
@@ -42,7 +42,7 @@ class Folders:
             data=xdg("XDG_DATA_HOME", ".local/share"),
             state=xdg("XDG_STATE_HOME", ".local/state"),
             cache=cache,
-            trivy_cache=env.get("SECURITY_SCANNER_TRIVY_CACHE_DIR", f"{cache}-trivy"),
+            trivy_cache=env.get("GUSTAW_SECURITY_SCANNER_TRIVY_CACHE_DIR", f"{cache}-trivy"),
         )
 
 
@@ -120,7 +120,7 @@ class DeploymentSettings:
     workspace_folder: str  # the deployment project in the workspace, e.g. projects/deployment_nuc15
     host_clone: str  # the clone on the host, e.g. /home/<user>/repos/deployment_<host>
     host_name: str  # the name of the host in the steps, e.g. nuc15
-    local_images: dict[str, LocalImage]  # the image repository, e.g. agent_broker
+    local_images: dict[str, LocalImage]  # the image repository, e.g. gustaw_agent_broker
 
 
 @dataclass(frozen=True)
@@ -244,7 +244,7 @@ def parse(raw: object) -> Settings:
                 agent="", model="", effort=None, allow_tools=(),
                 models=tuple(str_list(pl.get("models"), "planner.models")),
                 agents=agents,
-                workspace=as_str(pl.get("workspace", "security_scanner"), "planner.workspace"),
+                workspace=as_str(pl.get("workspace", "gustaw_security_scanner"), "planner.workspace"),
                 batch=as_int(pl.get("batch", 5), "planner.batch"),
                 timeout_seconds=as_int(pl.get("timeout_seconds", 1800), "planner.timeout_seconds"),
             ),

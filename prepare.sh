@@ -14,10 +14,10 @@
 # The script changes no host folder or file that exists. It replaces the files of the deploy folder.
 set -euo pipefail
 
-SERVICE="security_scanner"
-APP_FOLDER="gustaw/security_scanner"
+SERVICE="gustaw_security_scanner"
+APP_FOLDER="gustaw_security_scanner"
 # The host folder of the Trivy cache, below HOST_CACHE_HOME. The scanner container does not mount it.
-TRIVY_CACHE_FOLDER="gustaw/security_scanner-trivy"
+TRIVY_CACHE_FOLDER="gustaw_security_scanner-trivy"
 # The vault of the service, and the repository of the vault tool, as in dependencies.txt.
 VAULT="vault-security_scanner"
 MAYA="maya-agent-kit"
@@ -26,7 +26,7 @@ DAEMONS="hostops vaultkeeper"
 # The socket of hostops on the host. compose.override.yaml mounts /run/gustaw at the same path.
 HOSTOPS_SOCKET="/run/gustaw/hostops.sock"
 PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LOOKUP="$PROJECT/src/security_scanner/dependencies.py"
+LOOKUP="$PROJECT/src/gustaw_security_scanner/dependencies.py"
 
 fail() { echo "prepare: $*" >&2; exit 1; }
 

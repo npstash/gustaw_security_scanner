@@ -21,7 +21,7 @@ One run does these steps:
    there a newer tag? Trivy scans the new image. Only an image that fixes findings gives a fix. See "Upstream".
    For a local image with findings in its base image, the service reads the digest of the base image tag. See
    "Base image".
-5. **Candidates.** The rules in [candidates.py](src/security_scanner/candidates.py) make the fix candidates from the
+5. **Candidates.** The rules in [candidates.py](src/gustaw_security_scanner/candidates.py) make the fix candidates from the
    findings with a fixed version. Each candidate has a kind, a risk, an impact, and for a manual fix the exact steps.
    See "Risk and impact".
 6. **Plan.** An agent of the Agent Broker gets the candidates and returns declarative data: the packages of an apt fix,
@@ -87,14 +87,14 @@ A dry run makes dry fixes. Only `scan --dry-run` makes a dry run; the configurat
 - A normal fix runs its commands also during a dry run.
 - A normal run first deletes the dry fixes, their posts, and the dry runs with their summaries.
 
-`python -m security_scanner clear` deletes each post of the bot in the channel. It does not change the state
+`python -m gustaw_security_scanner clear` deletes each post of the bot in the channel. It does not change the state
 database.
 
 Risk and impact have a colour mark, because Mattermost cannot colour words. Risk: 🔴 critical, 🟠 high, 🟢 low.
 Impact: 🔴 high, 🟠 medium, 🟢 low. A time is the local time of the host, with the zone.
 
 The service runs a scan each day at `schedule`. The default `schedule: off` has no daily scan; the deployment project of
-a host sets the time. `python -m security_scanner scan`
+a host sets the time. `python -m gustaw_security_scanner scan`
 runs one scan now. `scan --dry-run` runs one dry run (see "Dry run").
 
 ## Risk and impact
@@ -118,7 +118,7 @@ runs one scan now. `scan --dry-run` runs one dry run (see "Dry run").
 
 ## Fix kinds
 
-[executor.py](src/security_scanner/executor.py) has one command template for each kind. The action gives only
+[executor.py](src/gustaw_security_scanner/executor.py) has one command template for each kind. The action gives only
 checked values: package names, or the Compose labels of the current containers of the image. The host access runs
 the commands (see "Docker and the host").
 
@@ -150,7 +150,7 @@ the commands (see "Docker and the host").
   - The fixed version of a finding is the lowest fixed version on the major.minor line of the installed version.
     If the line has none, it is the highest fixed version. The fixed version of a package is the highest of its
     findings. A final release comes before a pre-release. `packaging.version` compares the versions.
-  - The rules write the summary from the fixed versions, e.g. "Raise aiohttp to 3.14.4 in the claude_server image".
+  - The rules write the summary from the fixed versions, e.g. "Raise aiohttp to 3.14.4 in the gustaw_claude_server image".
     The plan does not change it.
   - A fix of an earlier run with another key, e.g. a fix of a mixed group, becomes Superseded.
 - The library packages of the host, i.e. not from apt, get one manual fix, key `manual:<target>:libraries:<hash>`:
@@ -236,7 +236,7 @@ An agent of the Agent Broker makes the plan. `planner.models` lists the models t
 for one run. Each batch of candidates is
 one session: the service creates it with the model, the effort and the tools of `planner`, sends one command, reads
 the reply, and deletes the session. The message holds the instructions and the candidates as JSON.
-[planner.py](src/security_scanner/planner.py) has the instructions.
+[planner.py](src/gustaw_security_scanner/planner.py) has the instructions.
 
 The broker uses TLS. `planner.cert_file` is the certificate of the broker in the container. The client trusts only
 this certificate. The deployment project gives the file.
@@ -300,9 +300,9 @@ Properties of `hostops`:
 - An image with a registry digest: Trivy reads it from the registry by its digest.
 - A local image: Trivy reads it as a tar file at `/images/<target>.tar`. The mount source `image:<id>` of
   `run-container` gives the file. The service writes no image tar file.
-- The Trivy cache is the host folder `${HOST_CACHE_HOME}/gustaw/security_scanner-trivy`. The scanner container does
+- The Trivy cache is the host folder `${HOST_CACHE_HOME}/gustaw_security_scanner-trivy`. The scanner container does
   not mount it: `run-container` refuses a mount source that a container can write. `prepare.sh` makes it as the
-  process user. `SECURITY_SCANNER_TRIVY_CACHE_DIR` of `compose.yaml` gives its host path to the service.
+  process user. `GUSTAW_SECURITY_SCANNER_TRIVY_CACHE_DIR` of `compose.yaml` gives its host path to the service.
 - Pin `trivy.image` with its digest. Before a change of the version, check the signature:
 
   ```
@@ -331,7 +331,7 @@ Properties of `hostops`:
 ## Configuration
 
 [config/config.example.yaml](config/config.example.yaml) has each setting. The deployed copy is
-`${HOST_CONFIG_HOME}/gustaw/security_scanner/config.yaml`. The configuration of the deployment project gives the
+`${HOST_CONFIG_HOME}/gustaw_security_scanner/config.yaml`. The configuration of the deployment project gives the
 vault entries of the secrets.
 
 - `credentials.vault` and `credentials.vaultkeeper`: the secrets come from the credential service `vaultkeeper` of
@@ -354,15 +354,15 @@ vault entries of the secrets.
 
 | Host folder | Container folder | Content |
 | --- | --- | --- |
-| tmpfs, owner `HOST_UID` | `security_scanner:/home/gustaw/security_scanner` | `HOME` |
-| tmpfs, owner `HOST_UID` | `security_scanner:/tmp` | Temporary files |
-| `${HOST_CONFIG_HOME}/gustaw/security_scanner` (read-only) | `.config/gustaw/security_scanner` below `HOME` | `config.yaml`, the certificate of the Agent Broker |
-| `${HOST_DATA_HOME}/gustaw/security_scanner` | `.local/share/gustaw/security_scanner` below `HOME` | `state.db`, `results/` |
-| `${HOST_STATE_HOME}/gustaw/security_scanner` | `.local/state/gustaw/security_scanner` below `HOME` | `security_scanner.log` |
-| `/etc/localtime` (read-only) | `security_scanner:/etc/localtime` | The time zone of `schedule` |
-| `/run/gustaw` (read-only), from `compose.override.yaml` of the host | `security_scanner:/run/gustaw` | The sockets of `vaultkeeper` and `hostops` |
+| tmpfs, owner `HOST_UID` | `gustaw_security_scanner:/home/gustaw_security_scanner` | `HOME` |
+| tmpfs, owner `HOST_UID` | `gustaw_security_scanner:/tmp` | Temporary files |
+| `${HOST_CONFIG_HOME}/gustaw_security_scanner` (read-only) | `.config/gustaw_security_scanner` below `HOME` | `config.yaml`, the certificate of the Agent Broker |
+| `${HOST_DATA_HOME}/gustaw_security_scanner` | `.local/share/gustaw_security_scanner` below `HOME` | `state.db`, `results/` |
+| `${HOST_STATE_HOME}/gustaw_security_scanner` | `.local/state/gustaw_security_scanner` below `HOME` | `gustaw_security_scanner.log` |
+| `/etc/localtime` (read-only) | `gustaw_security_scanner:/etc/localtime` | The time zone of `schedule` |
+| `/run/gustaw` (read-only), from `compose.override.yaml` of the host | `gustaw_security_scanner:/run/gustaw` | The sockets of `vaultkeeper` and `hostops` |
 
-The Trivy container mounts `${HOST_CACHE_HOME}/gustaw/security_scanner-trivy` at `/home/trivy/.cache/trivy`.
+The Trivy container mounts `${HOST_CACHE_HOME}/gustaw_security_scanner-trivy` at `/home/trivy/.cache/trivy`.
 
 At the first start of this version, the service deletes the fixes of the old kind `aio_update` from `state.db`, once.
 
@@ -371,7 +371,7 @@ At the first start of this version, the service deletes the fixes of the old kin
 | Task | Command |
 | --- | --- |
 | Tests | `./run.sh test` |
-| Build and start | `update.sh` of the clone, through `deploy.sh` of the deployment project |
-| Check the configuration and the secret | `docker compose run --rm security_scanner check` in the deploy folder |
-| One scan now | `docker exec -d security_scanner python -m security_scanner scan`; the log shows the run |
-| Log | `${HOST_STATE_HOME}/gustaw/security_scanner/security_scanner.log` |
+| Build and start | `update.sh` of the clone, through `deploy.sh` of the deployment project. `--purge` removes each image `gustaw_security_scanner:<commit>` of an earlier build |
+| Check the configuration and the secret | `docker compose run --rm gustaw_security_scanner check` in the deploy folder |
+| One scan now | `docker exec -d gustaw_security_scanner python -m gustaw_security_scanner scan`; the log shows the run |
+| Log | `${HOST_STATE_HOME}/gustaw_security_scanner/gustaw_security_scanner.log` |

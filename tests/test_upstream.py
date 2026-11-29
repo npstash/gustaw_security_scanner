@@ -7,20 +7,20 @@ from pathlib import Path
 
 from fakes import FakeAsker, FakeHost, FakeRegistry, settings, trivy_report
 
-from security_scanner.candidates import build
-from security_scanner.config import Folders
-from security_scanner.executor import Executor
-from security_scanner.host import ContainerRun
-from security_scanner.exposure import caddy_sites, describe
-from security_scanner.models import (ActionStatus, ComposeRef, Finding, FixAction, FixKind, Impact, Risk, ScanMethod,
+from gustaw_security_scanner.candidates import build
+from gustaw_security_scanner.config import Folders
+from gustaw_security_scanner.executor import Executor
+from gustaw_security_scanner.host import ContainerRun
+from gustaw_security_scanner.exposure import caddy_sites, describe
+from gustaw_security_scanner.models import (ActionStatus, ComposeRef, Finding, FixAction, FixKind, Impact, Risk, ScanMethod,
                                      Target, TargetKind)
-from security_scanner.pipeline import agent_changes
-from security_scanner.planner import Planner, parse_plan
-from security_scanner.registry import newer_tags, parse_reference
-from security_scanner.runner import CommandResult
-from security_scanner.store import Store
-from security_scanner.trivy import TrivyScanner
-from security_scanner.upstream import UpstreamChecker
+from gustaw_security_scanner.pipeline import agent_changes
+from gustaw_security_scanner.planner import Planner, parse_plan
+from gustaw_security_scanner.registry import newer_tags, parse_reference
+from gustaw_security_scanner.runner import CommandResult
+from gustaw_security_scanner.store import Store
+from gustaw_security_scanner.trivy import TrivyScanner
+from gustaw_security_scanner.upstream import UpstreamChecker
 
 LOCAL = "sha256:" + "1" * 64
 REBUILT = "sha256:" + "2" * 64

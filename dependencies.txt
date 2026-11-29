@@ -1,5 +1,5 @@
-# Folders of the shareable submodules that security_scanner uses (rule submodule-dependencies of maya-agent-kit).
-# The layouts: this project in projects/gustaw/ of a workspace, a clone next to it, and the image (/opt/gustaw/).
+# Folders of the shareable submodules that gustaw_security_scanner uses (rule submodule-dependencies of maya-agent-kit).
+# The layouts: this project in projects/gustaw/ of a workspace, a clone next to it, and the image (/opt/).
 [maya-agent-kit]
 ../../../maya
 ../maya

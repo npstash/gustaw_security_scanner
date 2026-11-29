@@ -7,7 +7,7 @@ run-container:
   - image: aquasec/trivy
     networks: [bridge]
     mounts:
-      - {source: "${HOST_CACHE_HOME}/gustaw/security_scanner-trivy", mode: rw}
+      - {source: "${HOST_CACHE_HOME}/gustaw_security_scanner-trivy", mode: rw}
       - {source: "image:*", mode: ro}
       - {source: /, mode: ro}
     max_timeout_s: 3600

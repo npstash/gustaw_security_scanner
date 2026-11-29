@@ -11,14 +11,14 @@ import pytest
 import yaml
 from fakes import FakeHost, FakePoster, settings
 
-from security_scanner.approvals import Approvals
-from security_scanner.config import ConfigError, parse
-from security_scanner.executor import Executor, FixError
-from security_scanner.fixposts import FixPosts
-from security_scanner.mattermost import ApiPoster
-from security_scanner.models import ActionStatus, FixAction, FixKind, Impact, Risk
-from security_scanner.service import next_run
-from security_scanner.store import Store
+from gustaw_security_scanner.approvals import Approvals
+from gustaw_security_scanner.config import ConfigError, parse
+from gustaw_security_scanner.executor import Executor, FixError
+from gustaw_security_scanner.fixposts import FixPosts
+from gustaw_security_scanner.mattermost import ApiPoster
+from gustaw_security_scanner.models import ActionStatus, FixAction, FixKind, Impact, Risk
+from gustaw_security_scanner.service import next_run
+from gustaw_security_scanner.store import Store
 
 PROJECT = Path(__file__).resolve().parent.parent
 
