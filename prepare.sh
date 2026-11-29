@@ -19,7 +19,7 @@ APP_FOLDER="gustaw_security_scanner"
 # The host folder of the Trivy cache, below HOST_CACHE_HOME. The scanner container does not mount it.
 TRIVY_CACHE_FOLDER="gustaw_security_scanner-trivy"
 # The vault of the service, and the repository of the vault tool, as in dependencies.txt.
-VAULT="vault-security_scanner"
+VAULT="vault-gustaw_security_scanner"
 MAYA="maya-agent-kit"
 # The daemons of the host that read a grants file of the deploy folder.
 DAEMONS="hostops vaultkeeper"
