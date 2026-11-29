@@ -36,8 +36,8 @@ Facts of a library fix of a local image:
 - "file of the base image: <packages>": the files come with the base image, not from the code of the project. The
   service usually does not run them. Rate the risk by the use of the files, not by the exposure of the container.
 - "file of the project's build: <packages>": the project installs the packages. Rate the risk by the exposure.
-- "build tool, not run by the service: <packages>": the image build uses the packages. The service does not run
-  them, so its exposure does not raise their risk.
+- "build tool, not run by the service: <packages>": the image build or the venv setup uses the packages. The
+  service does not run them, so its exposure does not raise their risk. A library fix of the host also gets this fact.
 In the effect, say what the change of these files does to the service.
 
 For each candidate, return one entry:

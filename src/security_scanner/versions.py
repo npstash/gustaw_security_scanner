@@ -73,3 +73,29 @@ def fix_version(installed: str, fixed: str) -> str:
     line = release(installed)[:2]
     same_line = [v for v in versions if len(line) == 2 and release(v)[:2] == line and compare(v, installed) >= 0]
     return lowest(_finals(same_line)) or highest(_finals(versions))
+
+
+UPGRADE_KINDS = ("major", "minor")  # the kind of a change of the first or the second number; after them, "patch"
+
+
+def upgrade_kind(old: str, new: str) -> tuple[str, str, str]:
+    """The kind of an upgrade and the numbers that show it, e.g. ("minor", "11.7", "11.11") for 11.7.15 → 11.11.5.
+
+    The kind is major if the first number differs, minor if the second differs, else patch. A missing number is 0.
+    Empty texts if a version has no number or if the numbers are equal.
+    """
+    a, b = release(old), release(new)
+    if not a or not b:
+        return "", "", ""
+    width = max(len(a), len(b))
+    padded_a, padded_b = a + (0,) * (width - len(a)), b + (0,) * (width - len(b))
+    index = next((i for i in range(width) if padded_a[i] != padded_b[i]), None)
+    if index is None:
+        return "", "", ""
+    kind = UPGRADE_KINDS[index] if index < len(UPGRADE_KINDS) else "patch"
+    shown = index + 1 if index < len(UPGRADE_KINDS) else width
+
+    def text(numbers: tuple[int, ...]) -> str:
+        return ".".join(str(n) for n in numbers[:shown])
+
+    return kind, text(a), text(b)

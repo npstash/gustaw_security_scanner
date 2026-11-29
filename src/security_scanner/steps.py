@@ -8,10 +8,13 @@ from .config import DeploymentSettings, LocalImage
 from .models import Finding, Target
 from .registry import ImageName
 from .upstream import BaseImageCheck
-from .versions import compare, fix_version
+from .versions import compare, fix_version, upgrade_kind
 
 MAX_PACKAGES = 12
 GO_TYPES = frozenset({"gobinary"})
+PYTHON_PACKAGE_TYPES = frozenset({"python-pkg", "pip", "pipenv", "poetry", "uv"})
+POSTGRES = "postgres"  # the last part of the repository of the PostgreSQL image
+VENV = ".venv"  # the name of the venv folder of a project
 
 
 def deploy_folder(target: Target) -> str:
@@ -35,22 +38,50 @@ def _deploy(d: DeploymentSettings, folder: str, options: str = "") -> str:
             f"{' ' + options if options else ''}`")
 
 
+def postgres_steps(target: Target, d: DeploymentSettings) -> tuple[str, str]:
+    """The dump before and the restore after a major upgrade of PostgreSQL.
+
+    The new major version cannot read the data folder of the old version.
+    """
+    container = target.containers[0] if target.containers else "<container>"
+    dump = f"{container}-dump.sql"
+    return (
+        f"On {d.host_name}, before the upgrade: stop each other container of the compose project, so that no "
+        f"write comes after the dump. Dump each database with "
+        f"`docker exec {container} pg_dumpall -U <user> > {dump}`. `<user>` is the database user of the compose "
+        f"file. The new major version cannot read the old data folder. Stop `{container}`, then move its data "
+        f"folder away: the new version then starts with an empty data folder.",
+        f"On {d.host_name}, after the upgrade: restore the dump into the new version with "
+        f"`docker exec -i {container} psql -U <user> -d postgres < {dump}`. Keep the old data folder until the "
+        f"service works.",
+    )
+
+
 def tag_steps(target: Target, image: ImageName, new_tag: str, d: DeploymentSettings, minor: bool) -> tuple[str, ...]:
     folder = deploy_folder(target)
     new_ref = image.with_tag(new_tag)
     steps: list[str] = []
+    dump = restore = ""
     if minor:
-        steps.append(f"Decide first: {image.tag} → {new_tag} is a minor or major upgrade. Read the release notes of "
-                     f"{image.name}. It can change the data, e.g. a database migration. Back up the data folders "
+        kind, old_numbers, new_numbers = upgrade_kind(image.tag, new_tag)
+        notes = (f"This is a {kind} upgrade ({old_numbers} → {new_numbers}). Read the release notes of {image.name}."
+                 if kind else f"Read the release notes of {image.name} before the upgrade ({image.tag} → {new_tag}).")
+        steps.append(f"{notes} It can change the data, e.g. a database migration. Back up the data folders "
                      f"that `{d.workspace_folder}/{folder}/README.md` lists.")
+        if kind == "major" and image.repository.rsplit("/", 1)[-1] == POSTGRES:
+            dump, restore = postgres_steps(target, d)
+    if dump:
+        steps.append(dump)
     steps += [
         f"In the workspace, in `{d.workspace_folder}/{folder}/compose.yaml`: change `image: {target.image_ref}` "
         f"to `image: {new_ref}`. If `{folder}/README.md` names the version, change it too.",
         f"Commit and push only these files: `git -C {d.workspace_folder} commit -m \"{folder}: {image.name} {new_tag}\" "
         f"-- {folder}/compose.yaml {folder}/README.md && git -C {d.workspace_folder} push`",
         _deploy(d, folder),
-        _check(target),
     ]
+    if restore:
+        steps.append(restore)
+    steps.append(_check(target))
     return tuple(steps)
 
 
@@ -101,8 +132,11 @@ def _paths(findings: list[Finding]) -> list[str]:
 def _files(findings: list[Finding]) -> str:
     """The files of the findings as paths in the image, e.g. "`/usr/local/bin/hostops`"."""
     paths = _paths(findings)
-    if not paths:
-        return "(the Trivy report gives the paths)"
+    return _listed(paths) if paths else "(the Trivy report gives the paths)"
+
+
+def _listed(paths: list[str]) -> str:
+    """The paths in backticks, and a note if the list is long."""
     more = f" and {len(paths) - MAX_PACKAGES} more (see the Trivy report)" if len(paths) > MAX_PACKAGES else ""
     return ", ".join(f"`{path}`" for path in paths[:MAX_PACKAGES]) + more
 
@@ -251,9 +285,47 @@ def aio_steps(targets: list[Target], mastercontainer: str, d: DeploymentSettings
     )
 
 
+def host_path(path: str) -> str:
+    """The path of a host finding with a leading slash; inside a `.venv` folder, the path of the venv.
+
+    E.g. `/opt/x/.venv` for `opt/x/.venv/lib/python3.14/site-packages/pip-25.1.1.dist-info/METADATA`.
+    """
+    path = path if path.startswith("/") else f"/{path}"
+    parts = path.split("/")
+    return "/".join(parts[:parts.index(VENV) + 1]) if VENV in parts else path
+
+
+def _host_paths(findings: list[Finding]) -> list[str]:
+    return sorted({host_path(path) for path in _paths(findings)})
+
+
+def venv_seed(finding: Finding) -> bool:
+    """True for a venv seed package (pip, setuptools, wheel) of the Python types in a `.venv` folder."""
+    return (finding.package in SEED_PACKAGES and finding.package_type in PYTHON_PACKAGE_TYPES
+            and any(VENV in host_path(path).split("/") for path in _paths([finding])))
+
+
 def host_library_steps(findings: list[Finding], d: DeploymentSettings) -> tuple[str, ...]:
-    names = sorted({f"{f.package} ({f.package_type})" for f in findings if f.fixable})[:MAX_PACKAGES]
-    return (
-        f"On {d.host_name}: update these packages with the tool that installed them (pip, npm, …): "
-        f"{', '.join(names)}. The Trivy report of the host gives the paths.",
-    )
+    """The library packages of the host, e.g. pip in a venv: the steps name the fixed versions and the paths.
+
+    A venv seed package in a `.venv` folder gets a new pin in the project that makes the venv.
+    """
+    fixable = [f for f in findings if f.fixable]
+    seed = [f for f in fixable if venv_seed(f)]
+    other = [f for f in fixable if not venv_seed(f)]
+    steps: list[str] = []
+    for venv in _host_paths(seed):
+        pins = ", ".join(f"`{b.package}=={b.fixed}`" for b in bumps([f for f in seed if venv in _host_paths([f])]))
+        steps.append(f"Add {pins} to the `requirements.txt` of the project that makes the venv `{venv}` on "
+                     f"{d.host_name}. Its `run.sh` upgrades the venv.")
+    if other:
+        paths = _host_paths(other)
+        where = f" The paths: {_listed(paths)}." if paths else " The Trivy report of the host gives the paths."
+        steps.append(f"On {d.host_name}: update these packages with the tool that installed them (pip, npm, …): "
+                     f"{_bumps(other)}.{where}")
+    return tuple(steps)
+
+
+def host_library_summary(host: str, findings: list[Finding]) -> str:
+    """The summary of a library fix of the host, from the fixed versions, e.g. "Raise pip to 26.2.0 on nuc"."""
+    return f"Raise {_join([f'{b.package} to {b.fixed}' for b in bumps(findings)])} on {host}"[:200]

@@ -139,3 +139,6 @@
 - 20261129-17 Opus-5.5 d8fdafa186c3 Each library fix of a local image ends with ./run.sh test in the folder that builds the image, also the fix of a generic type
 - 20261129-18 Opus-5.5 d8fdafa186c3 A library file of the base image stays in the fix of the group of its Trivy type, so the key of the fix stays manual:<target>:libraries[-<group>]:<hash>
 - 20261129-19 Nestor d8fdafa186c3 A final release comes before a pre-release in the choice of the fixed version; a pre-release is the fixed version only if no final release fixes the finding
+- 20261129-20 Nestor a7c2907f0ea8 A library fix of the host names the paths of its findings, a path inside a .venv folder as the path of the venv; a venv seed package pip, setuptools or wheel in a .venv folder gets a new pin in requirements.txt of the project that makes the venv, and each other package gets the update with its tool, its installed and fixed versions and its paths
+- 20261129-21 Nestor a7c2907f0ea8 A major upgrade of the image postgres gets a dump of the databases with pg_dumpall before the upgrade and a restore into the new version after it
+- 20261129-22 Nestor a7c2907f0ea8 The upgrade step of an image states the kind of the upgrade: major if the first number of the tag changes, minor if the second changes, else patch; a tag without numbers gets no kind

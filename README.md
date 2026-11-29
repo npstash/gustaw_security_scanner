@@ -150,6 +150,15 @@ the commands (see "Docker and the host").
   - The rules write the summary from the fixed versions, e.g. "Raise aiohttp to 3.14.4 in the claude_server image".
     The plan does not change it.
   - A fix of an earlier run with another key, e.g. a fix of a mixed group, becomes Superseded.
+- The library packages of the host, i.e. not from apt, get one manual fix, key `manual:<target>:libraries:<hash>`:
+  - The steps name the paths of the findings. A path inside a `.venv` folder becomes the path of the venv, e.g.
+    `/opt/gustaw_vaultkeeper/.venv`.
+  - A venv seed package (`pip`, `setuptools`, `wheel`) of a Python type in a `.venv` folder gets a new pin in
+    `requirements.txt` of the project that makes the venv. The `run.sh` of the project upgrades the venv.
+  - Each other package: update it with the tool that installed it. The steps name the installed version, the fixed
+    version and the paths.
+  - The fixed versions and the summary come from the same rules as for a local image. The planner gets the fact
+    "build tool, not run by the service" for the venv seed packages.
 - A package of one kernel version, e.g. `linux-headers-7.0.0-43-generic`, never gets a newer version. A kernel fix
   upgrades the kernel meta packages of its flavour instead: `linux-generic`, `linux-image-generic`,
   `linux-headers-generic` and `linux-tools-generic`.
@@ -173,7 +182,12 @@ For an image from a registry, with fixable findings, Nextcloud AIO included:
    findings, the fix is `pull_recreate`. For a Nextcloud AIO image, the fix is the manual AIO update.
 2. A newer patch tag of the same form exists, e.g. `2.11.10-alpine` for `2.11.9-alpine`: Trivy scans it. If it fixes
    findings, the fix is `manual`, with the edit of the tag in the deployment project.
-3. Only a newer minor or major version exists: the fix is `manual`, and its first step is a decision.
+3. Only a newer minor or major version exists: the fix is `manual`, and its first step is a decision. The step
+   names the kind of the upgrade: major if the first number of the tag changes, minor if the second number
+   changes, else patch, e.g. "This is a minor upgrade (11.7 → 11.11)". A tag without numbers gets no kind.
+   A major upgrade of the image `postgres` (the last part of the repository) gets two more steps. Before the
+   upgrade, dump the databases with `pg_dumpall`. After the upgrade, restore the dump into the new version. The new
+   major version cannot read the old data folder.
 4. Else the image waits for an upstream fix.
 
 The registry gives an anonymous token. The service reads only manifests and tag lists.
@@ -217,7 +231,7 @@ this certificate. The deployment project gives the file.
 - The agent does not write the manual steps. The rules make them from the facts.
 - The facts of a library fix say if a package is a file of the base image or of the project's build, and if it is a
   build tool that the service does not run. The agent rates the risk with them.
-- The agent does not write the summary of a library fix of a local image: the request gives it.
+- The agent does not write the summary of a library fix of a local image or of the host: the request gives it.
 - `results/<run>/plan-request-<batch>.txt` and `plan-reply-<batch>-<attempt>.txt` keep the requests and the replies,
   for an audit. A batch has one retry.
 - The client library of the Agent Broker is a dependency: `update.sh` copies it from the clone of

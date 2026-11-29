@@ -74,7 +74,8 @@ def test_candidates_follow_the_impact_rules() -> None:
     assert "projects/deployment_h/caddy/compose.yaml" in " ".join(tag.steps)
     assert "/home/u/repos/deployment_h/caddy/deploy.sh" in " ".join(tag.steps)
     upgrade = by_target[("mm", FixKind.MANUAL)]
-    assert upgrade.steps[0].startswith("Decide first") and "11.11.4" in upgrade.steps[1]
+    assert upgrade.steps[0].startswith("This is a minor upgrade (11.7 → 11.11). Read the release notes of ")
+    assert "11.11.4" in upgrade.steps[1]
     assert by_target[("noip", FixKind.WAITING)].risk is Risk.CRITICAL
     snapshot = [c for c in cands if c.key.startswith("manual:broker:snapshot:")][0]
     assert snapshot.impact is Impact.HIGH and snapshot.default_summary.startswith("Raise the apt snapshot of ")
@@ -278,3 +279,40 @@ def test_a_library_fix_of_an_image_without_a_project_has_no_steps() -> None:
     other = replace(SCANNER, id="x", image_ref="unknown_local:latest", name="unknown_local:latest")
     cands = build([other], [lib("x", "a", "python-pkg"), lib("x", "b", "gobinary", "usr/bin/b")], settings(), {})
     assert len(cands) == 2 and all(c.steps == () and "deployment.local_images" in c.reason for c in cands)
+
+
+def upgrade_steps(tid: str, ref: str, other: str) -> tuple[str, ...]:
+    """The steps of the upgrade fix of one image with a newer minor or major tag."""
+    [cand] = build([image(tid, ref)], [f(tid, "x", "HIGH")], settings(), {tid: update(tid, ref, other=other)})
+    assert cand.key == f"manual:{tid}:upgrade:{other}"
+    return cand.steps
+
+
+def test_an_upgrade_states_its_kind() -> None:
+    steps = upgrade_steps("mattermost", "mattermost/mattermost-team-edition:11.7.15", "11.11.5")
+    assert steps[0] == ("This is a minor upgrade (11.7 → 11.11). Read the release notes of "
+                        "mattermost/mattermost-team-edition. It can change the data, e.g. a database migration. Back "
+                        "up the data folders that `projects/deployment_h/ollama/README.md` lists.")
+    assert "pg_dumpall" not in " ".join(steps)
+    neutral = upgrade_steps("n", "n/n:latest", "stable")
+    assert neutral[0].startswith("Read the release notes of n/n before the upgrade (latest → stable). It can change")
+
+
+def test_a_major_upgrade_of_postgres_dumps_and_restores_the_databases() -> None:
+    steps = upgrade_steps("mattermost-postgres", "postgres:18.7-alpine", "19.0-alpine")
+    assert steps[0].startswith("This is a major upgrade (18 → 19). Read the release notes of postgres.")
+    assert steps[1] == ("On h, before the upgrade: stop each other container of the compose project, so that no "
+                        "write comes after the dump. Dump each database with `docker exec mattermost-postgres "
+                        "pg_dumpall -U <user> > mattermost-postgres-dump.sql`. `<user>` is the database user of the "
+                        "compose file. The new major version cannot read the old data folder. Stop "
+                        "`mattermost-postgres`, then move its data folder away: the new version then starts with an "
+                        "empty data folder.")
+    assert steps[2].startswith("In the workspace, in ") and steps[4].startswith("On h: `git -C ")
+    assert steps[5] == ("On h, after the upgrade: restore the dump into the new version with `docker exec -i "
+                        "mattermost-postgres psql -U <user> -d postgres < mattermost-postgres-dump.sql`. Keep the old "
+                        "data folder until the service works.")
+    assert steps[6].startswith("Check: ")
+    # A minor upgrade of postgres, or a major upgrade of another image, needs no dump.
+    assert "pg_dumpall" not in " ".join(upgrade_steps("p", "postgres:18.7-alpine", "18.8-alpine"))
+    assert "pg_dumpall" not in " ".join(upgrade_steps("r", "redis:7.4", "8.0"))
+    assert "pg_dumpall" in " ".join(upgrade_steps("g", "ghcr.io/x/postgres:18", "19"))

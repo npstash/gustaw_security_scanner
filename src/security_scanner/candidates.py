@@ -13,9 +13,9 @@ from dataclasses import dataclass
 from .config import DeploymentSettings, LocalImage, Settings
 from .models import Candidate, Finding, FixKind, Impact, Risk, Target, TargetKind, finding_key, max_risk
 from .registry import RegistryError, parse_reference
-from .steps import (SEED_PACKAGES, aio_steps, base_image_steps, build_file_steps, go_binary_steps,
-                    host_library_steps, kernel_steps, library_summary, library_tail, python_library_steps,
-                    snapshot_steps, tag_steps)
+from .steps import (PYTHON_PACKAGE_TYPES, SEED_PACKAGES, aio_steps, base_image_steps, build_file_steps,
+                    go_binary_steps, host_library_steps, host_library_summary, kernel_steps, library_summary,
+                    library_tail, python_library_steps, snapshot_steps, tag_steps)
 from .upstream import BaseImageCheck, ImageUpdate
 
 APT_PACKAGE_TYPES = frozenset({"ubuntu", "debian"})
@@ -179,8 +179,10 @@ def _host_libraries(target: Target, members: list[Finding], settings: Settings, 
         kind=FixKind.MANUAL, target_ids=(target.id,), packages=packages,
         finding_keys=tuple(finding_key(f) for f in members), risk=max_risk(*(f.risk for f in members)),
         impact=Impact.HIGH, reason="These packages are not from apt. The pipeline has no automatic fix for them.",
-        default_summary=f"Update the non-apt packages on the host: {', '.join(packages[:8])}",
+        default_summary=host_library_summary(settings.deployment.host_name, members),
         steps=host_library_steps(members, settings.deployment),
+        facts=_seed_fact(members),
+        fixed_summary=True,
     )
 
 
@@ -284,7 +286,6 @@ def _local_candidates(target: Target, fixable: list[Finding], settings: Settings
     return result
 
 
-PYTHON_PACKAGE_TYPES = frozenset({"python-pkg", "pip", "pipenv", "poetry", "uv"})
 GO_BINARY_TYPES = frozenset({"gobinary"})
 PYTHON_GROUP = "python"
 GO_GROUP = "go"
@@ -321,11 +322,13 @@ def library_facts(own: list[Finding], base_files: list[Finding], base: BaseImage
         facts += _base_fact(base)
     if own:
         facts.append(f"file of the project's build: {', '.join(sorted({f.package for f in own}))}")
-    seed = sorted({f.package for f in [*own, *base_files] if f.package in SEED_PACKAGES and
-                   f.package_type in PYTHON_PACKAGE_TYPES})
-    if seed:
-        facts.append(f"build tool, not run by the service: {', '.join(seed)}")
-    return tuple(facts)
+    return tuple(facts) + _seed_fact([*own, *base_files])
+
+
+def _seed_fact(findings: list[Finding]) -> tuple[str, ...]:
+    """The fact for the planner that the venv seed packages are build tools."""
+    seed = sorted({f.package for f in findings if f.package in SEED_PACKAGES and f.package_type in PYTHON_PACKAGE_TYPES})
+    return (f"build tool, not run by the service: {', '.join(seed)}",) if seed else ()
 
 
 def _library_candidate(target: Target, group: str, members: list[Finding], local: LocalImage | None,

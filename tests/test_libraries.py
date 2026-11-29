@@ -21,7 +21,7 @@ from security_scanner.steps import bumps
 from security_scanner.store import Store
 from security_scanner.trivy import parse_report
 from security_scanner.upstream import BaseImageCheck, BaseImageChecker
-from security_scanner.versions import compare, fix_version, highest, release
+from security_scanner.versions import compare, fix_version, highest, release, upgrade_kind
 
 PINNED = "sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
 NEWER = "sha256:" + "e" * 64
@@ -305,3 +305,66 @@ def test_a_run_checks_the_base_image_of_each_local_image_once(tmp_path: Path) ->
     for action in manual:
         assert f"`ubuntu:26.04@{NEWER}`" in action.manual_steps[1]
         assert action.summary.startswith("Remove or update /usr/bin/pebble (Go stdlib v1.27.3 → 1.27.4)")
+
+
+# Host libraries
+
+HOST = Target(id="host", kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS)
+VAULTKEEPER_PIP = "opt/gustaw_vaultkeeper/.venv/lib/python3.14/site-packages/pip-25.1.1.dist-info/METADATA"
+
+
+def host_fix(findings: list[Finding]) -> Candidate:
+    [fix] = build([HOST], findings, conf(), {})
+    return fix
+
+
+def host_pip() -> list[Finding]:
+    """pip in the venv of a host project: one finding for each fixed version."""
+    return [Finding("host", f"CVE-2026-{i}", "pip", "python-pkg", "25.1.1", fixed, "HIGH",
+                    locations=(VAULTKEEPER_PIP,))
+            for i, fixed in enumerate(("25.3", "26.0", "26.1", "26.1.2", "26.2.0"))]
+
+
+def test_pip_in_a_host_venv_gets_a_pin_in_the_project_of_the_venv() -> None:
+    fix = host_fix(host_pip())
+    assert fix.steps == ("Add `pip==26.2.0` to the `requirements.txt` of the project that makes the venv "
+                         "`/opt/gustaw_vaultkeeper/.venv` on h. Its `run.sh` upgrades the venv.",)
+    assert fix.default_summary == "Raise pip to 26.2.0 on h" and fix.fixed_summary
+    assert fix.facts == ("build tool, not run by the service: pip",)
+    assert fix.key.startswith("manual:host:libraries:")
+
+
+def test_another_host_library_gets_its_versions_and_its_paths() -> None:
+    lodash = Finding("host", "CVE-2026-7", "lodash", "node-pkg", "4.17.20", "4.17.21", "HIGH",
+                     locations=("usr/lib/node_modules/lodash/package.json",))
+    system_pip = Finding("host", "CVE-2026-8", "pip", "python-pkg", "24.0", "25.3", "HIGH",
+                         locations=("usr/lib/python3/dist-packages/pip-24.0.dist-info/METADATA",))
+    fix = host_fix([*host_pip(), lodash, system_pip])
+    assert fix.steps[0].startswith("Add `pip==26.2.0` to the `requirements.txt` of the project that makes the venv "
+                                   "`/opt/gustaw_vaultkeeper/.venv` on h.")
+    assert fix.steps[1] == ("On h: update these packages with the tool that installed them (pip, npm, …): `lodash` "
+                            "4.17.20 → 4.17.21, `pip` 24.0 → 25.3. The paths: "
+                            "`/usr/lib/node_modules/lodash/package.json`, "
+                            "`/usr/lib/python3/dist-packages/pip-24.0.dist-info/METADATA`.")
+    assert fix.default_summary == "Raise lodash to 4.17.21 and pip to 26.2.0 on h"
+    assert fix.facts == ("build tool, not run by the service: pip",)
+    no_path = host_fix([replace(lodash, locations=())])
+    assert no_path.steps[0].endswith("`lodash` 4.17.20 → 4.17.21. The Trivy report of the host gives the paths.")
+    assert no_path.facts == ()
+
+
+def test_the_key_of_a_host_library_fix_stays() -> None:
+    """The key depends on package=fixed of the findings, not on the paths."""
+    moved = [replace(f, locations=()) for f in host_pip()]
+    assert host_fix(host_pip()).key == host_fix(moved).key
+
+
+# Upgrade kinds
+
+
+def test_the_kind_of_an_upgrade_comes_from_the_numbers() -> None:
+    assert upgrade_kind("11.7.15", "11.11.5") == ("minor", "11.7", "11.11")
+    assert upgrade_kind("18.7-alpine", "19.0-alpine") == ("major", "18", "19")
+    assert upgrade_kind("2.11.9-alpine", "2.11.10-alpine") == ("patch", "2.11.9", "2.11.10")
+    assert upgrade_kind("18", "18.1") == ("minor", "18", "18.1")
+    assert upgrade_kind("latest", "19.0") == ("", "", "") and upgrade_kind("18.0", "18") == ("", "", "")
