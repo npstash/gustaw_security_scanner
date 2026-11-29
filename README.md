@@ -111,6 +111,7 @@ runs one scan now. `scan --dry-run` runs one dry run (see "Dry run").
 | high | A reboot or a manual step is necessary | `apt_upgrade` of the kernel, `libc6`, `systemd` or `dbus`; `manual`, the Nextcloud AIO update included |
 
 - The agent can raise the risk and the impact of a candidate. It cannot lower them.
+- An invalid risk or impact of the agent gets the value of the rules. The other fields of the entry stay.
 - The matrix puts a finding without a fixed version into the column `no fix`. It puts a finding that no fix covers
   into `not planned`.
 
@@ -154,7 +155,8 @@ the commands (see "Docker and the host").
   - The steps name the paths of the findings. A path inside a `.venv` folder becomes the path of the venv, e.g.
     `/opt/gustaw_vaultkeeper/.venv`.
   - A venv seed package (`pip`, `setuptools`, `wheel`) of a Python type in a `.venv` folder gets a new pin in
-    `requirements.txt` of the project that makes the venv. The `run.sh` of the project upgrades the venv.
+    `requirements.txt` of the project that makes the venv. Then run the script of the project that makes the venv,
+    e.g. `install.sh` or `run.sh`: it upgrades the venv when `requirements.txt` changes.
   - Each other package: update it with the tool that installed it. The steps name the installed version, the fixed
     version and the paths.
   - The fixed versions and the summary come from the same rules as for a local image. The planner gets the fact

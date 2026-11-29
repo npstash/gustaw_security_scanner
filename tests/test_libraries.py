@@ -328,7 +328,7 @@ def host_pip() -> list[Finding]:
 def test_pip_in_a_host_venv_gets_a_pin_in_the_project_of_the_venv() -> None:
     fix = host_fix(host_pip())
     assert fix.steps == ("Add `pip==26.2.0` to the `requirements.txt` of the project that makes the venv "
-                         "`/opt/gustaw_vaultkeeper/.venv` on h. Its `run.sh` upgrades the venv.",)
+                         "`/opt/gustaw_vaultkeeper/.venv` on h. Then run the script of the project that makes the venv, e.g. `install.sh` or `run.sh`: it upgrades the venv when `requirements.txt` changes.",)
     assert fix.default_summary == "Raise pip to 26.2.0 on h" and fix.fixed_summary
     assert fix.facts == ("build tool, not run by the service: pip",)
     assert fix.key.startswith("manual:host:libraries:")

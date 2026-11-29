@@ -213,7 +213,7 @@ def parse_plan(text: str, candidates: list[Candidate]) -> Plan:
             if key in planned:
                 notes.append(f"the agent named a candidate two times; the first entry applies: {key}")
                 continue
-            planned[key] = _planned(candidate, entry)
+            planned[key] = _planned(candidate, entry, notes)
         except ValueError as exc:
             notes.append(f"an entry of the agent is not valid; ignored: {exc}")
     fixes: list[PlannedFix] = []
@@ -226,7 +226,29 @@ def parse_plan(text: str, candidates: list[Candidate]) -> Plan:
     return Plan(tuple(fixes), True, tuple(notes))
 
 
-def _planned(candidate: Candidate, entry: dict[str, object]) -> PlannedFix:
+def _risk(candidate: Candidate, entry: dict[str, object], notes: list[str]) -> Risk:
+    """The risk of the entry. An invalid value gives the risk of the rules and a note: the entry stays."""
+    value = as_str(entry.get("risk", candidate.risk.value), "risk")
+    try:
+        return Risk(value)
+    except ValueError:
+        notes.append(f"the agent gave an invalid risk for {candidate.key}; the risk of the rules applies: "
+                     f"{clean_text(value, 40)}")
+        return candidate.risk
+
+
+def _impact(candidate: Candidate, entry: dict[str, object], notes: list[str]) -> Impact:
+    """The impact of the entry. An invalid value gives the impact of the rules and a note: the entry stays."""
+    value = as_str(entry.get("impact", candidate.impact.value), "impact")
+    try:
+        return Impact(value)
+    except ValueError:
+        notes.append(f"the agent gave an invalid impact for {candidate.key}; the impact of the rules applies: "
+                     f"{clean_text(value, 40)}")
+        return candidate.impact
+
+
+def _planned(candidate: Candidate, entry: dict[str, object], notes: list[str]) -> PlannedFix:
     remark = clean_text(as_str(entry.get("remark", ""), "remark"), 200)
     if not as_bool(entry.get("include", True), "include") and not remark:
         remark = "The agent proposes to skip this fix."
@@ -239,8 +261,8 @@ def _planned(candidate: Candidate, entry: dict[str, object]) -> PlannedFix:
         if not chosen:
             raise ValueError(f"no packages for {candidate.key}")
         packages = chosen
-    risk = max_risk(candidate.risk, Risk(as_str(entry.get("risk", candidate.risk.value), "risk")))
-    impact = max_impact(candidate.impact, Impact(as_str(entry.get("impact", candidate.impact.value), "impact")))
+    risk = max_risk(candidate.risk, _risk(candidate, entry, notes))
+    impact = max_impact(candidate.impact, _impact(candidate, entry, notes))
     summary = (candidate.default_summary if candidate.fixed_summary
                else clean_text(as_str(entry.get("summary", candidate.default_summary), "summary"), 200))
     effect = clean_text(as_str(entry.get("effect", candidate.reason), "effect"))

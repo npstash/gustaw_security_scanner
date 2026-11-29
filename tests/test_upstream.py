@@ -148,3 +148,15 @@ def test_the_planner_works_in_batches_and_retries(tmp_path: Path) -> None:
     plan = Planner(asker).plan("r", cands * 2, [host], findings, tmp_path)
     assert len(asker.texts) == 3 and plan.ok  # 6 candidates: 2 batches; the first batch needs a retry
     assert (tmp_path / "plan-reply-1-2.txt").is_file() and (tmp_path / "plan-request-2.txt").is_file()
+
+
+def test_an_invalid_risk_or_impact_keeps_the_entry_with_the_values_of_the_rules() -> None:
+    host = Target(id="host", kind=TargetKind.HOST, name="host", method=ScanMethod.ROOTFS)
+    cands = build([host], [Finding("host", "CVE-1", "openssl", "ubuntu", "1", "2", "HIGH")], settings(), {})
+    plan = parse_plan(json.dumps({"fixes": [{"candidate": cands[0].key, "risk": "medium", "impact": "huge",
+                                             "effect": "Fixes ssl.", "remark": "exposed"}]}), cands)
+    [fix] = plan.fixes
+    assert fix.reviewed and fix.effect == "Fixes ssl." and fix.remark == "exposed"
+    assert fix.risk is cands[0].risk and fix.impact is cands[0].impact
+    assert any("invalid risk" in n and "medium" in n for n in plan.notes)
+    assert any("invalid impact" in n and "huge" in n for n in plan.notes)

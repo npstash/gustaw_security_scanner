@@ -142,3 +142,4 @@
 - 20261129-20 Nestor a7c2907f0ea8 A library fix of the host names the paths of its findings, a path inside a .venv folder as the path of the venv; a venv seed package pip, setuptools or wheel in a .venv folder gets a new pin in requirements.txt of the project that makes the venv, and each other package gets the update with its tool, its installed and fixed versions and its paths
 - 20261129-21 Nestor a7c2907f0ea8 A major upgrade of the image postgres gets a dump of the databases with pg_dumpall before the upgrade and a restore into the new version after it
 - 20261129-22 Nestor a7c2907f0ea8 The upgrade step of an image states the kind of the upgrade: major if the first number of the tag changes, minor if the second changes, else patch; a tag without numbers gets no kind
+- 20261129-23 Nestor 479546ae6f67 An entry of the planner with an invalid risk or impact stays; the invalid field gets the value of the rules

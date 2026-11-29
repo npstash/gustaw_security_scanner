@@ -317,7 +317,8 @@ def host_library_steps(findings: list[Finding], d: DeploymentSettings) -> tuple[
     for venv in _host_paths(seed):
         pins = ", ".join(f"`{b.package}=={b.fixed}`" for b in bumps([f for f in seed if venv in _host_paths([f])]))
         steps.append(f"Add {pins} to the `requirements.txt` of the project that makes the venv `{venv}` on "
-                     f"{d.host_name}. Its `run.sh` upgrades the venv.")
+                     f"{d.host_name}. Then run the script of the project that makes the venv, e.g. `install.sh` "
+                     f"or `run.sh`: it upgrades the venv when `requirements.txt` changes.")
     if other:
         paths = _host_paths(other)
         where = f" The paths: {_listed(paths)}." if paths else " The Trivy report of the host gives the paths."
