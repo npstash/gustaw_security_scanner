@@ -55,12 +55,10 @@ planner:
   batch: 5
   timeout_seconds: 1800
 
-# Docker and the host. hostops: the socket of the host operation service hostops; the container then has no Docker
-# socket. Without hostops, the service uses the Docker CLI and the Docker socket (compose.docker-socket.yaml), and
-# self_image runs the host commands of the fixes.
+# Docker and the host: only the host operation service hostops. The container has no Docker CLI and no Docker socket.
+# hostops: the socket of hostops in the container (default /run/gustaw/hostops.sock).
 docker:
   hostops: /run/gustaw/hostops.sock
-  self_image: security_scanner:latest
   # The manual steps of the Nextcloud AIO update name the mastercontainer.
   aio_mastercontainer: nextcloud-aio-mastercontainer
   aio_image_prefix: ghcr.io/nextcloud-releases/
@@ -77,7 +75,7 @@ deployment:
     <image>: {project_folder: projects/<group>/<project>, deploy_folder: <project>}
 
 # How the containers are reachable: the reverse proxy gives the public host names. Empty: only the ports count.
-# With hostops, the deployment project grants read-container-file of this container and path.
+# The deployment project grants read-container-file of this container and path at hostops.
 exposure:
   caddy_container: caddy
   caddyfile: /etc/caddy/Caddyfile

@@ -71,7 +71,7 @@ class ScanMethod(Enum):
 
     ROOTFS = "rootfs"  # the host file system, read-only
     REMOTE = "remote"  # the image from its registry, by digest
-    ARCHIVE = "archive"  # a tar file of `docker save`
+    ARCHIVE = "archive"  # the local image as a tar file: the run-container mount source image:<id>
 
 
 @dataclass(frozen=True)
@@ -113,6 +113,9 @@ class Finding:
     fixed: str  # empty if no fix is known
     severity: str
     title: str = ""
+    # The files of the package in the target: PkgPath of Trivy, else the Target of its result, e.g.
+    # usr/local/bin/hostops for a Go binary. Empty if Trivy gives none.
+    locations: tuple[str, ...] = ()
 
     @property
     def risk(self) -> Risk:

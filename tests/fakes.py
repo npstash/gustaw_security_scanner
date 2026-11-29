@@ -1,43 +1,87 @@
-"""Test doubles: a command runner with scripted replies, and a poster that keeps the messages."""
+"""Test doubles: a host access in memory, and a poster that keeps the messages."""
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from collections.abc import Callable
 
-from security_scanner.config import Folders, Settings, parse
-from security_scanner.docker_cli import DockerCliHost
+from security_scanner.config import Settings, parse
+from security_scanner.host import (REBOOT_LINES, ComposeServices, ContainerInfo, ContainerRun, HostAccess, ImageInfo,
+                                   Step, StepResult)
 from security_scanner.mattermost import Poster
 from security_scanner.planner import Asker, PlanError
 from security_scanner.registry import ImageName, Registry
-from security_scanner.runner import CommandResult, CommandRunner
+from security_scanner.runner import CommandResult
 
-Reply = Callable[[list[str], str | None], CommandResult]
+Scan = Callable[[ContainerRun], CommandResult]
+Job = tuple[str, ...]  # an operation of a fix and its values, e.g. ("upgrade-packages", "openssl")
 
 
-class FakeRunner(CommandRunner):
-    """Each rule is (prefix, reply). The first rule whose prefix is a prefix of argv gives the reply."""
+def _empty_scan(run: ContainerRun) -> CommandResult:
+    return CommandResult(("hostops", "run-container", run.image), 0, json.dumps({"Results": []}), "")
 
-    def __init__(self) -> None:
-        self.rules: list[tuple[list[str], Reply]] = []
-        self.calls: list[list[str]] = []
-        self.stdins: list[str | None] = []
 
-    def on(self, prefix: list[str], stdout: str = "", returncode: int = 0, stderr: str = "") -> None:
-        def reply(argv: list[str], stdin: str | None) -> CommandResult:
-            return CommandResult(tuple(argv), returncode, stdout, stderr)
-        self.rules.append((prefix, reply))
+@dataclass
+class FakeHost(HostAccess):
+    """The host access in memory. ``scan`` gives the result of each Trivy container. ``jobs`` keeps each operation
+    of a fix that ran; ``runs`` keeps each container."""
 
-    def on_call(self, prefix: list[str], reply: Reply) -> None:
-        self.rules.append((prefix, reply))
+    containers_list: list[ContainerInfo] = field(default_factory=list)
+    image_info: dict[str, ImageInfo] = field(default_factory=dict)
+    files: dict[tuple[str, str], str] = field(default_factory=dict)  # (container, path) -> content
+    scan: Scan = _empty_scan
+    job_exit_code: int = 0
+    reboot_required: bool = False
+    runs: list[ContainerRun] = field(default_factory=list)
+    jobs: list[Job] = field(default_factory=list)
 
-    def run(self, argv: list[str], stdin: str | None = None, timeout: float | None = None) -> CommandResult:
-        self.calls.append(argv)
-        self.stdins.append(stdin)
-        for prefix, reply in self.rules:
-            if argv[: len(prefix)] == prefix:
-                return reply(argv, stdin)
-        return CommandResult(tuple(argv), 1, "", f"no fake rule for {' '.join(argv[:4])}")
+    def add(self, name: str, image_id: str, image_ref: str, project: str = "", service: str = "",
+            digests: tuple[str, ...] = ()) -> None:
+        """A container and its image. With ``project``: the Compose labels. An image that is known keeps its data."""
+        labels: dict[str, str] = {}
+        if project:
+            labels = {"com.docker.compose.project": project, "com.docker.compose.service": service,
+                      "com.docker.compose.project.working_dir": f"/home/u/containers/{project}",
+                      "com.docker.compose.project.config_files": f"/home/u/containers/{project}/compose.yaml"}
+        self.containers_list.append(ContainerInfo(name, image_ref, image_id, labels, ()))
+        self.image_info.setdefault(image_id, ImageInfo(image_id, (), digests))
+
+    def containers(self) -> list[ContainerInfo]:
+        return list(self.containers_list)
+
+    def images(self, image_ids: list[str]) -> dict[str, ImageInfo]:
+        return {i: self.image_info[i] for i in image_ids if i in self.image_info}
+
+    def run_container(self, run: ContainerRun) -> CommandResult:
+        self.runs.append(run)
+        return self.scan(run)
+
+    def read_container_file(self, container: str, path: str) -> CommandResult:
+        argv = ("hostops", "read-container-file", container, path)
+        text = self.files.get((container, path))
+        return CommandResult(argv, 0, text, "") if text is not None else CommandResult(argv, 125, "", "not-granted")
+
+    def _step(self, job: Job, display: str, report_reboot: bool) -> Step:
+        def run() -> StepResult:
+            self.jobs.append(job)
+            if self.job_exit_code != 0 or not report_reboot:
+                return StepResult(self.job_exit_code, "done")
+            return StepResult(0, "done", (f"ok: {display}", REBOOT_LINES[1 if self.reboot_required else 0]))
+        return Step(display=display, run=run)
+
+    def upgrade_steps(self, packages: tuple[str, ...], autoremove: bool) -> list[Step]:
+        steps = [self._step(("upgrade-packages", *packages), "upgrade-packages: apt-get update, then apt-get install "
+                            "--only-upgrade " + " ".join(packages), report_reboot=not autoremove)]
+        return steps + (self.autoremove_steps() if autoremove else [])
+
+    def autoremove_steps(self) -> list[Step]:
+        return [self._step(("autoremove-packages",), "autoremove-packages: apt-get autoremove --purge -y",
+                           report_reboot=True)]
+
+    def compose_steps(self, project: ComposeServices) -> list[Step]:
+        return [self._step(("update-compose-services", project.project, *project.services),
+                           f"update-compose-services: project {project.project}, services "
+                           f"{' '.join(project.services)}", report_reboot=False)]
 
 
 class FakePoster(Poster):
@@ -130,32 +174,11 @@ def settings(dry: bool = True) -> Settings:
     }), dry_run=dry)
 
 
-def trivy_report(*vulns: tuple[str, str, str, str, str], package_type: str = "ubuntu") -> str:
+def trivy_report(*vulns: tuple[str, str, str, str, str], package_type: str = "ubuntu", target: str = "t") -> str:
     """(id, package, installed, fixed, severity) for each vulnerability."""
-    return json.dumps({"Results": [{"Target": "t", "Type": package_type, "Vulnerabilities": [
+    return json.dumps({"Results": [{"Target": target, "Type": package_type, "Vulnerabilities": [
         {"VulnerabilityID": v[0], "PkgName": v[1], "InstalledVersion": v[2], "FixedVersion": v[3],
          "Severity": v[4], "Title": f"title of {v[0]}"} for v in vulns]}]})
-
-
-def container(name: str, image_id: str, image_ref: str, project: str = "", service: str = "") -> dict[str, object]:
-    labels: dict[str, str] = {}
-    if project:
-        labels = {"com.docker.compose.project": project, "com.docker.compose.service": service,
-                  "com.docker.compose.project.working_dir": f"/home/u/containers/{project}",
-                  "com.docker.compose.project.config_files": f"/home/u/containers/{project}/compose.yaml"}
-    return {"Name": f"/{name}", "Image": image_id, "Config": {"Image": image_ref, "Labels": labels}}
-
-
-def docker_inventory(runner: FakeRunner, containers: list[dict[str, object]],
-                     images: list[dict[str, object]]) -> None:
-    runner.on(["docker", "ps"], "\n".join(f"id{i}" for i in range(len(containers))))
-    runner.on(["docker", "container", "inspect"], json.dumps(containers))
-    runner.on(["docker", "image", "inspect"], json.dumps(images))
-
-
-def cli_host(runner: FakeRunner, folders: Folders) -> DockerCliHost:
-    """The Docker CLI implementation of the host access on the fake runner, as UID 1000."""
-    return DockerCliHost(runner, "security_scanner:latest", folders.cache, folders.host_cache, uid=1000, gid=1000)
 
 
 class FakeRegistry(Registry):

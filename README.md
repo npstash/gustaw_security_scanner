@@ -130,6 +130,15 @@ the commands (see "Docker and the host").
 - A local image pins its base image with a digest and its OS packages with an apt snapshot in its `Dockerfile`. For
   fixed OS packages, its fix is manual: set `APT_SNAPSHOT` to the time of the scan, commit, and deploy.
   `deployment.local_images.<image>.dockerfile` gives the path of the `Dockerfile` in the project.
+- The libraries of a local image get one manual fix for each group of their Trivy type (`Type` of the result):
+  - Python packages (`python-pkg`, `pip`, `pipenv`, `poetry`, `uv`): raise the pins in `requirements.txt` or
+    `pyproject.toml`. The steps say "of each component" only if `dockerfile` is below `components/`. Key
+    `manual:<target>:libraries:<hash>`.
+  - Go binaries (`gobinary`): the steps name the files in the image and the fixed module versions. They come from the
+    image build: raise their source in the `Dockerfile`. Key `manual:<target>:libraries-go:<hash>`.
+  - Each other type, e.g. `node-pkg` or `jar`: the steps name the files and the fixed versions. Raise their source in
+    the `Dockerfile`. Key `manual:<target>:libraries-<type>:<hash>`.
+  - A fix of an earlier run with another key, e.g. a fix of a mixed group, becomes Superseded.
 - A package of one kernel version, e.g. `linux-headers-7.0.0-43-generic`, never gets a newer version. A kernel fix
   upgrades the kernel meta packages of its flavour instead: `linux-generic`, `linux-image-generic`,
   `linux-headers-generic` and `linux-tools-generic`.
@@ -187,29 +196,25 @@ this certificate. The deployment project gives the file.
 
 ## Docker and the host
 
-`docker.hostops` of the configuration selects the host access:
+The service reaches Docker and the host only through the host operation service `hostops` of the host (project
+`gustaw_vaultkeeper`). `docker.hostops` gives its socket, default `/run/gustaw/hostops.sock`. The image has no Docker
+CLI. The container has no Docker socket and no privileged container. `hostops` writes an audit line for each
+request.
 
-- With `docker.hostops`, the service uses the host operation service `hostops` of the host (project
-  `gustaw_vaultkeeper`), at the socket that the setting gives, e.g. `/run/gustaw/hostops.sock`. The container has no
-  Docker socket, no `nsenter` and no privileged container. `hostops` writes an audit line for each request.
-- Without it, the service uses the Docker CLI and the Docker socket of `compose.docker-socket.yaml`. The host commands
-  of the fixes run in a short-lived privileged container of `docker.self_image`, with `nsenter` into the namespaces of
-  the host.
-
-| Use | hostops | Docker CLI |
-| --- | --- | --- |
-| Inventory | `list-containers`, `list-images` | `docker ps`, `docker container inspect`, `docker image inspect` |
-| Trivy | `run-container` | `docker run`; `docker image save` for a local image |
-| Exposure | `read-container-file` | `docker exec <container> cat <file>` |
-| `apt_upgrade` | `upgrade-packages`; for a kernel fix also `autoremove-packages` | `apt-get` with `nsenter` |
-| `remove_old_kernels` | `autoremove-packages` | `apt-get autoremove --purge` with `nsenter` |
-| `pull_recreate` | `update-compose-services` | `docker compose pull`, `docker compose up -d --no-deps` with `nsenter` |
+| Use | hostops operation |
+| --- | --- |
+| Inventory | `list-containers`, `list-images` |
+| Trivy | `run-container` |
+| Exposure | `read-container-file` |
+| `apt_upgrade` | `upgrade-packages`; for a kernel fix also `autoremove-packages` |
+| `remove_old_kernels` | `autoremove-packages` |
+| `pull_recreate` | `update-compose-services` |
 
 [hostops-grants.yaml](hostops-grants.yaml) has the grants that do not depend on the host. The deployment project
-grants `read-container-file` of the Caddyfile in `hostops-grants.override.yaml`. `prepare.sh` selects `hostops` when
-that override file exists beside the override file of `--override`.
+grants `read-container-file` of the Caddyfile in `hostops-grants.override.yaml`. `prepare.sh` stops if the process
+user cannot write to `/run/gustaw/hostops.sock`.
 
-With `hostops`, these items differ:
+Properties of `hostops`:
 
 - The list of the containers gives the reference of a container only while the reference names the image of the
   container. Else the inventory takes the first tag of the image, else its digest reference, else its ID.
@@ -229,9 +234,8 @@ With `hostops`, these items differ:
   Empty tmpfs mounts hide each path of `trivy.hidden_paths`, e.g. `/home` and `/mnt`. These paths hold secrets, data
   drives, or the data of the containers.
 - An image with a registry digest: Trivy reads it from the registry by its digest.
-- A local image: Trivy reads it as a tar file at `/images/<target>.tar`. With `hostops`, the mount source
-  `image:<id>` gives the file. With the Docker CLI, the service writes it with `docker image save` into its cache
-  folder and deletes it after the scan.
+- A local image: Trivy reads it as a tar file at `/images/<target>.tar`. The mount source `image:<id>` of
+  `run-container` gives the file. The service writes no image tar file.
 - The Trivy cache is the host folder `${HOST_CACHE_HOME}/gustaw/security_scanner-trivy`. The scanner container does
   not mount it: `run-container` refuses a mount source that a container can write. `prepare.sh` makes it as the
   process user. `SECURITY_SCANNER_TRIVY_CACHE_DIR` of `compose.yaml` gives its host path to the service.
@@ -247,10 +251,9 @@ With `hostops`, these items differ:
 
 ## Security
 
-- With `hostops`, the container has no Docker socket. The grants of `hostops` limit what the service can do on the
-  host. The grant of `run-container` can run any code of the Trivy image with its mounts: the root file system of
-  the host (read-only) and the Trivy cache.
-- Without `hostops`, the service has the Docker socket. This gives root on the host.
+- The container has no Docker socket. The grants of `hostops` limit what the service can do on the host. The grant
+  of `run-container` can run any code of the Trivy image with its mounts: the root file system of the host
+  (read-only) and the Trivy cache.
 - The container has a read-only rootfs and `no-new-privileges`.
 - The agent produces data, not commands. The service checks each value against the candidates.
 - The agent has only web tools. A prompt injection in a CVE text could make it send data of the request to a web
@@ -270,7 +273,8 @@ vault entries of the secrets.
 - `credentials.vault` and `credentials.vaultkeeper`: the secrets come from the credential service `vaultkeeper` of
   the host. The deployment project grants each vault entry in `vaultkeeper-grants.override.yaml`. The container has
   no vault and no vault tool.
-- `docker.hostops`: see "Docker and the host".
+- `docker.hostops`: the socket of `hostops` in the container, default `/run/gustaw/hostops.sock`. An empty value is
+  an error. See "Docker and the host".
 
 ## Deployment
 
@@ -279,7 +283,8 @@ vault entries of the secrets.
   stays in the home of the user that deploys.
 - `prepare.sh` copies `hostops-grants.yaml` of the project and each `*-grants.override.yaml` beside the override file
   into the deploy folder. It replaces each `${NAME}` with its value in `.env`.
-- A host with `hostops` and `vaultkeeper` mounts `/run/gustaw` read-only at `/run/gustaw` in its `compose.override.yaml`.
+- The host mounts `/run/gustaw` read-only at `/run/gustaw` in its `compose.override.yaml`: the sockets of `hostops`
+  and `vaultkeeper`.
 
 ## Mounts
 
@@ -292,8 +297,6 @@ vault entries of the secrets.
 | `${HOST_STATE_HOME}/gustaw/security_scanner` | `.local/state/gustaw/security_scanner` below `HOME` | `security_scanner.log` |
 | `/etc/localtime` (read-only) | `security_scanner:/etc/localtime` | The time zone of `schedule` |
 | `/run/gustaw` (read-only), from `compose.override.yaml` of the host | `security_scanner:/run/gustaw` | The sockets of `vaultkeeper` and `hostops` |
-| `${DOCKER_SOCKET}`, only without `hostops` | `security_scanner:/var/run/docker.sock` | The Docker socket |
-| `${HOST_CACHE_HOME}/gustaw/security_scanner`, only without `hostops` | `.cache/gustaw/security_scanner` below `HOME` | `images/`: the image tar files of a scan |
 
 The Trivy container mounts `${HOST_CACHE_HOME}/gustaw/security_scanner-trivy` at `/home/trivy/.cache/trivy`.
 

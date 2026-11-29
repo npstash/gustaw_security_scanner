@@ -3,9 +3,9 @@
 # update.sh builds the image security_scanner:latest. The process runs as HOST_UID:HOST_GID of .env: the service user
 # of the host (SERVICE_USER of config/service.env beside the override file), else the user of prepare.sh.
 # The rootfs is read-only. HOME and /tmp are tmpfs; the folders below HOME are host folders.
-# Docker and the host: a host with the host operation service hostops mounts /run/gustaw with compose.override.yaml.
-# A host without hostops gets the Docker socket from compose.docker-socket.yaml: prepare.sh adds it.
-# A host adds the socket of vaultkeeper or a vault, and the network of Mattermost, with compose.override.yaml.
+# Docker and the host: only the host operation service hostops. The container has no Docker socket.
+# The host mounts /run/gustaw with compose.override.yaml: the sockets of hostops and vaultkeeper.
+# A host also adds a vault, and the network of Mattermost, with compose.override.yaml.
 name: security_scanner
 
 services:

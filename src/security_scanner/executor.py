@@ -1,6 +1,6 @@
 """Run a fix action. Each fix kind has a fixed command template; the action gives only checked values.
 
-The host access (host.HostAccess) runs the commands: hostops, or the Docker CLI on a host without hostops.
+The host access (host.HostAccess) runs the commands through hostops.
 """
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ log = logging.getLogger(__name__)
 
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
 SAFE_PROJECT = re.compile(r"^[a-z0-9][a-z0-9_-]{0,99}$")  # a Compose project name
-SAFE_PATH = re.compile(r"^/[A-Za-z0-9_./-]{1,300}$")
 DRY_OUTPUT = "none - dry run"  # the output of a dry fix
 # A kernel fix also removes the packages that apt marks as removable, e.g. the old kernels.
 KERNEL_IMAGE_META = re.compile(r"^linux-image-[a-z]+$")
@@ -57,7 +56,7 @@ class AptUpgrade(FixCommands):
             if not PACKAGE_NAME.match(package):
                 raise FixError(f"not a valid package name: {package!r}")
         kernel = any(KERNEL_IMAGE_META.match(package) for package in action.packages)
-        return self._host.upgrade_steps(action.id, action.packages, autoremove=kernel)
+        return self._host.upgrade_steps(action.packages, autoremove=kernel)
 
 
 class RemoveOldKernels(FixCommands):
@@ -67,7 +66,7 @@ class RemoveOldKernels(FixCommands):
         self._host = host
 
     def steps(self, action: FixAction, targets: list[Target]) -> list[Step]:
-        return self._host.autoremove_steps(action.id)
+        return self._host.autoremove_steps()
 
 
 class PullRecreate(FixCommands):
@@ -85,24 +84,16 @@ class PullRecreate(FixCommands):
             target = by_id.get(target_id)
             if target is None or not target.compose:
                 raise FixError(f"the target {target_id} has no Compose container now")
-            projects: dict[tuple[str, str, tuple[str, ...]], list[str]] = {}
+            projects: dict[str, list[str]] = {}
             for ref in target.compose:
                 if not SAFE_PROJECT.match(ref.project):
                     raise FixError(f"not a valid Compose project name: {ref.project!r}")
                 if not SAFE_NAME.match(ref.service):
                     raise FixError(f"not a valid Compose service name: {ref.service!r}")
-                for path in (ref.working_dir, *ref.config_files):
-                    _check_path(path)
-                projects.setdefault((ref.project, ref.working_dir, ref.config_files), []).append(ref.service)
-            for (project, working_dir, files), services in sorted(projects.items()):
-                result += self._host.compose_steps(action.id, ComposeServices(project, working_dir, files,
-                                                                              tuple(sorted(set(services)))))
+                projects.setdefault(ref.project, []).append(ref.service)
+            for project, services in sorted(projects.items()):
+                result += self._host.compose_steps(ComposeServices(project, tuple(sorted(set(services)))))
         return result
-
-
-def _check_path(path: str) -> None:
-    if not SAFE_PATH.match(path) or ".." in path:
-        raise FixError(f"not a valid path: {path!r}")
 
 
 class Executor:
@@ -143,7 +134,7 @@ class Executor:
         for step in steps:
             log.info("fix %s: %s", action.id, step.display)
             result = step.run()
-            if step.check and not result.ok:
+            if not result.ok:
                 lines.append(f"failed ({result.returncode}): {step.display}\n{result.tail(15)}")
                 return Outcome(False, "\n".join(lines))
             lines += step.report(result)

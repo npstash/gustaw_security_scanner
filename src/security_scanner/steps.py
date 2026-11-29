@@ -50,8 +50,8 @@ def tag_steps(target: Target, image: ImageName, new_tag: str, d: DeploymentSetti
     return tuple(steps)
 
 
-def library_steps(target: Target, findings: list[Finding], local: LocalImage, d: DeploymentSettings
-                  ) -> tuple[str, ...]:
+def _bumps(findings: list[Finding]) -> str:
+    """The fixed version of each package: e.g. "`requests` 2.31.0 → 2.32.4", and a note if the list is long."""
     bumps: dict[str, tuple[str, str]] = {}
     for finding in findings:
         if finding.fixable and not finding.os_layer:
@@ -61,13 +61,68 @@ def library_steps(target: Target, findings: list[Finding], local: LocalImage, d:
     items = sorted(bumps.items())[:MAX_PACKAGES]
     listed = ", ".join(f"`{name}` {old} → {new}" for name, (old, new) in items)
     more = f" and {len(bumps) - MAX_PACKAGES} more (see the Trivy report)" if len(bumps) > MAX_PACKAGES else ""
+    return listed + more
+
+
+def _files(findings: list[Finding]) -> str:
+    """The files of the findings as paths in the image, e.g. "`/usr/local/bin/hostops`".
+
+    A location without a slash is the name of a language, e.g. Python, not a file.
+    """
+    paths = sorted({path if path.startswith("/") else f"/{path}" for f in findings for path in f.locations
+                    if "/" in path})
+    if not paths:
+        return "(the Trivy report gives the paths)"
+    more = f" and {len(paths) - MAX_PACKAGES} more (see the Trivy report)" if len(paths) > MAX_PACKAGES else ""
+    return ", ".join(f"`{path}`" for path in paths[:MAX_PACKAGES]) + more
+
+
+def _has_components(local: LocalImage) -> bool:
+    """True if the project has components. The scanner cannot see the project: only a Dockerfile in components/
+    shows them."""
+    return local.dockerfile.startswith("components/")
+
+
+def _release(target: Target, local: LocalImage, d: DeploymentSettings) -> tuple[str, ...]:
+    return (f"Commit and push `{local.project_folder}`.", _deploy(d, local.deploy_folder), _check(target))
+
+
+def python_library_steps(target: Target, findings: list[Finding], local: LocalImage, d: DeploymentSettings
+                         ) -> tuple[str, ...]:
+    """The Python packages of a local image: the project pins them."""
+    where = " of each component" if _has_components(local) else ""
+    test = (f"Run `./run.sh test` in each changed component of `{local.project_folder}`." if where
+            else f"Run `./run.sh test` in `{local.project_folder}`.")
     return (
-        f"In the workspace, in `{local.project_folder}`: raise the pins in `requirements.txt` or `pyproject.toml` of "
-        f"each component: {listed}{more}. A package that is not pinned comes from another package: raise that one.",
-        f"Run `./run.sh test` in each changed component of `{local.project_folder}`.",
-        f"Commit and push `{local.project_folder}`.",
-        _deploy(d, local.deploy_folder),
-        _check(target),
+        f"In the workspace, in `{local.project_folder}`: raise the pins in `requirements.txt` or `pyproject.toml`"
+        f"{where}: {_bumps(findings)}. A package that is not pinned comes from another package: raise that one.",
+        test,
+        *_release(target, local, d),
+    )
+
+
+def go_binary_steps(target: Target, findings: list[Finding], local: LocalImage, d: DeploymentSettings
+                    ) -> tuple[str, ...]:
+    """The Go binaries of a local image: they come from the image build."""
+    dockerfile = f"{local.project_folder}/{local.dockerfile}"
+    stdlib = (" The module `stdlib` is the Go version that built the binary."
+              if any(f.package == "stdlib" for f in findings) else "")
+    return (
+        f"The Go binaries {_files(findings)} come from the image build, e.g. a `COPY --from` of another image or a "
+        f"download. In the workspace, in `{dockerfile}`: raise their source to a version with these modules: "
+        f"{_bumps(findings)}.{stdlib}",
+        *_release(target, local, d),
+    )
+
+
+def build_file_steps(target: Target, findings: list[Finding], local: LocalImage, d: DeploymentSettings
+                     ) -> tuple[str, ...]:
+    """The packages of another type in a local image, e.g. node-pkg or jar: they come from the image build."""
+    dockerfile = f"{local.project_folder}/{local.dockerfile}"
+    return (
+        f"The files {_files(findings)} come from the image build. In the workspace, raise their source in "
+        f"`{dockerfile}`. The fixed versions: {_bumps(findings)}.",
+        *_release(target, local, d),
     )
 
 

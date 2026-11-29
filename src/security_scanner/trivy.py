@@ -1,7 +1,7 @@
 """Scan the targets with Trivy in a separate container, and read its JSON output.
 
-The Trivy container runs as the user of this service, with a read-only rootfs and no Docker socket. The host access
-(hostops, or the Docker CLI) starts it. The root file system of the host is mounted read-only at /host, without the
+The Trivy container runs as the user of this service, with a read-only rootfs and no Docker socket. hostops starts
+it with run-container. The root file system of the host is mounted read-only at /host, without the
 mounts below it; the paths in trivy.hidden_paths are covered with empty tmpfs mounts. A local image is mounted as a
 tar file (mount source image:<id>). The Trivy cache is the host folder Folders.trivy_cache: the scanner container
 does not mount it.
@@ -107,14 +107,19 @@ class TrivyScanner:
 
 
 def parse_report(target_id: str, text: str) -> list[Finding]:
-    """The findings of a Trivy JSON report. The same package and vulnerability count one time."""
+    """The findings of a Trivy JSON report. The same package and vulnerability count one time.
+
+    The locations of a finding are the files of each result with this package and vulnerability.
+    """
     report = as_dict(json.loads(text), "report")
     findings: dict[tuple[str, str, str], Finding] = {}
     for index, result_raw in enumerate(as_list(report.get("Results"), "Results")):
         result = as_dict(result_raw, f"Results[{index}]")
         package_type = opt_str(result.get("Type"), "Type") or ""
+        result_target = opt_str(result.get("Target"), "Target") or ""
         for vuln_raw in as_list(result.get("Vulnerabilities"), "Vulnerabilities"):
             vuln = as_dict(vuln_raw, "Vulnerability")
+            location = opt_str(vuln.get("PkgPath"), "PkgPath") or result_target
             finding = Finding(
                 target_id=target_id,
                 vuln_id=as_str(vuln.get("VulnerabilityID"), "VulnerabilityID"),
@@ -124,6 +129,12 @@ def parse_report(target_id: str, text: str) -> list[Finding]:
                 fixed=opt_str(vuln.get("FixedVersion"), "FixedVersion") or "",
                 severity=opt_str(vuln.get("Severity"), "Severity") or "UNKNOWN",
                 title=(opt_str(vuln.get("Title"), "Title") or "")[:200],
+                locations=(location,) if location else (),
             )
-            findings.setdefault((finding.package, finding.vuln_id, finding.installed), finding)
+            key = (finding.package, finding.vuln_id, finding.installed)
+            earlier = findings.get(key)
+            if earlier is None:
+                findings[key] = finding
+            elif location and location not in earlier.locations:
+                findings[key] = replace(earlier, locations=(*earlier.locations, location))
     return list(findings.values())

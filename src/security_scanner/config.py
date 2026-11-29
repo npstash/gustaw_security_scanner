@@ -12,6 +12,7 @@ from .jsonutil import as_bool, as_dict, as_int, as_str, str_list
 
 APP_FOLDER = Path("gustaw") / "security_scanner"
 CONFIG_FILE = "config.yaml"
+HOSTOPS_SOCKET = "/run/gustaw/hostops.sock"  # the default of docker.hostops
 
 
 class ConfigError(ValueError):
@@ -26,7 +27,6 @@ class Folders:
     data: Path
     state: Path
     cache: Path
-    host_cache: str  # the same folder as `cache`, as a path on the host: the image tar files of the Docker CLI
     trivy_cache: str  # the host folder of the Trivy cache; the scanner container does not mount it
 
     @staticmethod
@@ -42,7 +42,6 @@ class Folders:
             data=xdg("XDG_DATA_HOME", ".local/share"),
             state=xdg("XDG_STATE_HOME", ".local/state"),
             cache=cache,
-            host_cache=env.get("SECURITY_SCANNER_HOST_CACHE_DIR", str(cache)),
             trivy_cache=env.get("SECURITY_SCANNER_TRIVY_CACHE_DIR", f"{cache}-trivy"),
         )
 
@@ -98,12 +97,11 @@ class MattermostSettings:
 
 @dataclass(frozen=True)
 class DockerSettings:
-    """Docker and the host: hostops if `hostops` gives its socket, else the Docker CLI with the Docker socket."""
+    """Docker and the host: the service reaches them only through the host operation service hostops."""
 
-    self_image: str  # the image of this service; without hostops, it runs the host commands with nsenter
     aio_mastercontainer: str  # the manual steps of the Nextcloud AIO update name it
     aio_image_prefix: str
-    hostops: str = ""  # the socket of hostops, e.g. /run/gustaw/hostops.sock; empty: the Docker CLI
+    hostops: str = HOSTOPS_SOCKET  # the socket of hostops in the container
 
 
 @dataclass(frozen=True)
@@ -251,12 +249,11 @@ def parse(raw: object) -> Settings:
                 timeout_seconds=as_int(pl.get("timeout_seconds", 1800), "planner.timeout_seconds"),
             ),
             docker=DockerSettings(
-                self_image=as_str(docker.get("self_image", "security_scanner:latest"), "docker.self_image"),
                 aio_mastercontainer=as_str(docker.get("aio_mastercontainer", "nextcloud-aio-mastercontainer"),
                                            "docker.aio_mastercontainer"),
                 aio_image_prefix=as_str(docker.get("aio_image_prefix", "ghcr.io/nextcloud-releases/"),
                                         "docker.aio_image_prefix"),
-                hostops=as_str(docker.get("hostops", ""), "docker.hostops"),
+                hostops=as_str(docker.get("hostops", HOSTOPS_SOCKET), "docker.hostops"),
             ),
             deployment=DeploymentSettings(
                 workspace_folder=as_str(deployment.get("workspace_folder"), "deployment.workspace_folder"),
@@ -275,8 +272,9 @@ def parse(raw: object) -> Settings:
         raise ConfigError(str(exc)) from exc
     default = as_str(pl.get("model"), "planner.model")
     settings = replace(settings, planner=settings.planner.choose(default))
-    if settings.docker.hostops and not _PATH.match(settings.docker.hostops):
-        raise ConfigError(f"docker.hostops: not a valid absolute path: {settings.docker.hostops!r}")
+    if not _PATH.match(settings.docker.hostops):
+        raise ConfigError(f"docker.hostops: give the absolute path of the hostops socket, not "
+                          f"{settings.docker.hostops!r}; the service has no Docker CLI")
     if not _PATH.match(settings.deployment.host_clone):
         raise ConfigError(f"deployment: not a valid absolute path: {settings.deployment.host_clone!r}")
     if not _DIGEST.search(settings.trivy.image):

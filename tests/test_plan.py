@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 from fakes import FakeAsker, settings
 
 from security_scanner.candidates import build
-from security_scanner.models import (ComposeRef, Finding, FixKind, Impact, Risk, ScanMethod, Target, TargetKind)
+from security_scanner.models import (Candidate, ComposeRef, Finding, FixKind, Impact, Risk, ScanMethod, Target, TargetKind)
 from security_scanner.planner import PlanError, Planner, clean_text, parse_plan
 from security_scanner.registry import parse_reference
 from security_scanner.upstream import ImageUpdate
@@ -167,3 +168,104 @@ def test_nextcloud_aio_without_a_newer_image_waits() -> None:
     cands = build(targets, [f("aio1", "a", "CRITICAL")], settings(),
                   {"aio1": update("aio1", "ghcr.io/nextcloud-releases/aio-apache:latest")})
     assert [c.kind for c in cands] == [FixKind.WAITING]   # the AIO panel says: the latest version
+
+
+# -- the library fixes of a local image, by Trivy type ------------------------------------------
+
+BROKER = Target(id="broker", kind=TargetKind.IMAGE, name="agent_broker:latest", method=ScanMethod.ARCHIVE,
+                image_ref="agent_broker:latest", image_id="sha256:b", containers=("broker",), compose=COMPOSE)
+SCANNER = Target(id="scanner", kind=TargetKind.IMAGE, name="security_scanner:latest", method=ScanMethod.ARCHIVE,
+                 image_ref="security_scanner:latest", image_id="sha256:s", containers=("scanner",), compose=COMPOSE)
+
+
+def lib(target: str, package: str, package_type: str, *locations: str, fixed: str = "2") -> Finding:
+    return Finding(target, f"CVE-{package}", package, package_type, "1", fixed, "HIGH", locations=locations)
+
+
+def library_fixes(target: Target, findings: list[Finding]) -> dict[str, Candidate]:
+    """The manual library fixes by the group part of their key, e.g. libraries or libraries-go."""
+    cands = build([target], findings, settings(), {})
+    assert all(c.kind is FixKind.MANUAL and c.target_ids == (target.id,) for c in cands)
+    return {c.key.split(":")[2]: c for c in cands}
+
+
+def test_a_python_only_image_gets_the_pin_steps() -> None:
+    fixes = library_fixes(SCANNER, [lib("scanner", "requests", "python-pkg", "Python"),
+                                    lib("scanner", "urllib3", "python-pkg", fixed="2.5.0")])
+    assert set(fixes) == {"libraries"}
+    fix = fixes["libraries"]
+    assert fix.key.startswith("manual:scanner:libraries:") and fix.default_summary.startswith("Raise the pinned Python")
+    assert fix.steps[0] == ("In the workspace, in `projects/gustaw/gustaw_security_scanner`: raise the pins in "
+                            "`requirements.txt` or `pyproject.toml`: `requests` 1 → 2, `urllib3` 1 → 2.5.0. A package "
+                            "that is not pinned comes from another package: raise that one.")
+    assert fix.steps[1] == "Run `./run.sh test` in `projects/gustaw/gustaw_security_scanner`."
+    assert "component" not in " ".join(fix.steps)
+    assert fix.steps[2] == "Commit and push `projects/gustaw/gustaw_security_scanner`."
+    assert "/home/u/repos/deployment_h/gustaw_security_scanner/deploy.sh" in fix.steps[3]
+
+
+def test_the_python_steps_name_the_components_only_for_a_project_with_components() -> None:
+    conf = settings()
+    local = replace(conf.deployment.local_images["agent_broker"], dockerfile="components/broker_service/Dockerfile")
+    conf = replace(conf, deployment=replace(conf.deployment, local_images={"agent_broker": local}))
+    [fix] = build([BROKER], [lib("broker", "cryptography", "python-pkg")], conf, {})
+    assert "`pyproject.toml` of each component: `cryptography` 1 → 2." in fix.steps[0]
+    assert fix.steps[1] == "Run `./run.sh test` in each changed component of `projects/gustaw/gustaw_agent_broker`."
+    [plain] = build([BROKER], [lib("broker", "cryptography", "python-pkg")], settings(), {})
+    assert "component" not in " ".join(plain.steps)
+
+
+def test_a_go_only_image_gets_the_steps_of_the_image_build() -> None:
+    fixes = library_fixes(SCANNER, [
+        lib("scanner", "golang.org/x/net", "gobinary", "usr/local/bin/hostops", "usr/bin/tool", fixed="0.38.0"),
+        lib("scanner", "stdlib", "gobinary", "usr/local/bin/hostops", fixed="1.24.4")])
+    assert set(fixes) == {"libraries-go"}
+    fix = fixes["libraries-go"]
+    assert fix.key.startswith("manual:scanner:libraries-go:") and "Go binaries" in fix.default_summary
+    first = fix.steps[0]
+    assert first.startswith("The Go binaries `/usr/bin/tool`, `/usr/local/bin/hostops` come from the image build, "
+                            "e.g. a `COPY --from` of another image or a download.")
+    assert "in `projects/gustaw/gustaw_security_scanner/Dockerfile`: raise their source" in first
+    assert "`golang.org/x/net` 1 → 0.38.0, `stdlib` 1 → 1.24.4" in first and "Go version" in first
+    assert "requirements.txt" not in " ".join(fix.steps) and "run.sh test" not in " ".join(fix.steps)
+    assert fix.steps[1] == "Commit and push `projects/gustaw/gustaw_security_scanner`."
+    assert "deploy.sh" in fix.steps[2] and fix.steps[3].startswith("Check: ")
+
+
+def test_a_mixed_image_gets_one_fix_for_each_group() -> None:
+    findings = [lib("scanner", "requests", "python-pkg"), lib("scanner", "golang.org/x/net", "gobinary", "usr/bin/a"),
+                lib("scanner", "lodash", "node-pkg", "app/node_modules/lodash/package.json"),
+                f("scanner", "libc", "HIGH")]
+    cands = build([SCANNER], findings, settings(), {})
+    parts = [c.key.split(":")[2] for c in cands]
+    assert parts == ["snapshot", "libraries-go", "libraries-node-pkg", "libraries"]  # groups go, node-pkg, python
+    by_part = {c.key.split(":")[2]: c for c in cands}
+    assert by_part["libraries"].finding_keys == ("scanner|requests|CVE-requests",)
+    assert by_part["libraries-go"].finding_keys == ("scanner|golang.org/x/net|CVE-golang.org/x/net",)
+    assert "`lodash`" in by_part["libraries-node-pkg"].steps[0] and "`lodash`" not in by_part["libraries"].steps[0]
+    assert "ARG APT_SNAPSHOT=" in by_part["snapshot"].steps[0]               # the snapshot step stays
+    # The key of a group depends only on its own findings: the next run gives the same keys.
+    again = build([SCANNER], findings + [lib("scanner", "lodash", "node-pkg", fixed="3")], settings(), {})
+    assert {c.key for c in again if ":libraries:" in c.key or ":libraries-go:" in c.key} == {
+        by_part["libraries"].key, by_part["libraries-go"].key}
+
+
+def test_an_unknown_type_gets_the_generic_step() -> None:
+    fixes = library_fixes(SCANNER, [lib("scanner", "log4j-core", "jar", "opt/app/lib/log4j-core.jar", "Java",
+                                        fixed="2.25.3"),
+                                    lib("scanner", "thing", "", fixed="5")])
+    assert set(fixes) == {"libraries-jar", "libraries-unknown"}
+    jar = fixes["libraries-jar"]
+    assert jar.steps[0] == ("The files `/opt/app/lib/log4j-core.jar` come from the image build. In the workspace, "
+                            "raise their source in `projects/gustaw/gustaw_security_scanner/Dockerfile`. The fixed "
+                            "versions: `log4j-core` 1 → 2.25.3.")
+    assert "jar packages" in jar.default_summary
+    unknown = fixes["libraries-unknown"]
+    assert "(the Trivy report gives the paths)" in unknown.steps[0] and "`thing` 1 → 5" in unknown.steps[0]
+    assert unknown.steps[1].startswith("Commit and push ")
+
+
+def test_a_library_fix_of_an_image_without_a_project_has_no_steps() -> None:
+    other = replace(SCANNER, id="x", image_ref="unknown_local:latest", name="unknown_local:latest")
+    cands = build([other], [lib("x", "a", "python-pkg"), lib("x", "b", "gobinary", "usr/bin/b")], settings(), {})
+    assert len(cands) == 2 and all(c.steps == () and "deployment.local_images" in c.reason for c in cands)

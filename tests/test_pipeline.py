@@ -5,15 +5,15 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from fakes import (FakeAsker, FakePoster, FakeRegistry, FakeRunner, cli_host, container, docker_inventory, settings,
-                   trivy_report)
+from fakes import FakeAsker, FakeHost, FakePoster, FakeRegistry, settings, trivy_report
 
 from security_scanner.approvals import Approvals
 from security_scanner.config import Folders, LimitSettings
+from security_scanner.host import ContainerRun
 from security_scanner.executor import Executor
 from security_scanner.lock import HostLock
 from security_scanner.mattermost import scan_label
-from security_scanner.models import ActionStatus, FixKind
+from security_scanner.models import ActionStatus, FixAction, FixKind, Impact, Risk
 from security_scanner.pipeline import Pipeline
 from security_scanner.planner import PlanError, Planner
 from security_scanner.runner import CommandResult
@@ -28,32 +28,38 @@ def agent_reply(text: str) -> str:
 
 
 def make(tmp_path: Path, agent_ok: bool = True, dry: bool = True, poster: FakePoster | None = None,
-         running_kernel: str = "") -> tuple[Pipeline, Store, FakePoster, FakeRunner]:
+         running_kernel: str = "") -> tuple[Pipeline, Store, FakePoster, FakeHost]:
     """A pipeline with test doubles. A second pipeline with the same tmp_path and poster shares the state."""
-    runner = FakeRunner()
-    docker_inventory(runner, [container("ollama", "sha256:1", "ollama/ollama", "ollama", "ollama")],
-                     [{"Id": "sha256:1", "RepoDigests": ["ollama/ollama@sha256:" + "1" * 64]}])
+    access = FakeHost()
+    access.add("ollama", "sha256:1", "ollama/ollama", "ollama", "ollama", digests=("ollama/ollama@sha256:" + "1" * 64,))
     host = trivy_report(("CVE-1", "openssl", "1", "2", "CRITICAL"), ("CVE-2", "linux-image-6.8-generic", "1", "2", "HIGH"),
                         ("CVE-3", "zlib", "1", "", "LOW"))
     image = trivy_report(("CVE-4", "glibc", "1", "2", "HIGH"), package_type="debian")
 
-    def trivy(argv: list[str], stdin: str | None) -> CommandResult:
-        if argv[-1].endswith("2" * 64):  # the rebuilt image upstream: it has no finding
-            return CommandResult(tuple(argv), 0, json.dumps({"Results": []}), "")
-        return CommandResult(tuple(argv), 0, host if "rootfs" in argv else image, "")
+    def trivy(run: ContainerRun) -> CommandResult:
+        if run.args[-1].endswith("2" * 64):  # the rebuilt image upstream: it has no finding
+            return result(json.dumps({"Results": []}))
+        return result(host if "rootfs" in run.args else image)
 
-    runner.on_call(["docker", "run", "--rm", "--read-only"], trivy)
-    runner.on(["docker", "run", "--rm", "--privileged"], "")  # a host command of a fix
+    access.scan = trivy
     asker = FakeAsker(answer=agent_reply) if agent_ok else FakeAsker(*[PlanError("down")] * 10)
     conf = settings(dry=dry)
-    folders = Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k", "/hc", "/hc-trivy")
+    folders = Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k", "/hc-trivy")
     store = Store(folders.data / "state.db")
     poster = poster or FakePoster()
-    access = cli_host(runner, folders)
     pipeline = Pipeline(access, conf, folders, store, poster, Planner(asker), Executor(access),
                         HostLock(tmp_path / "host.lock"), FakeRegistry("sha256:" + "2" * 64),
                         lambda: running_kernel)
-    return pipeline, store, poster, runner
+    return pipeline, store, poster, access
+
+
+def result(stdout: str) -> CommandResult:
+    return CommandResult(("hostops", "run-container", "trivy"), 0, stdout, "")
+
+
+def scan_host(access: FakeHost, report: str) -> None:
+    """Trivy gives the report for the host and no finding for each image."""
+    access.scan = lambda run: result(report if "rootfs" in run.args else json.dumps({"Results": []}))
 
 
 def text(poster: FakePoster, post_id: str) -> str:
@@ -99,14 +105,14 @@ def test_the_summary_has_only_counts(tmp_path: Path) -> None:
 
 
 def test_an_automatic_dry_fix_has_the_description_commands_and_output_as_replies(tmp_path: Path) -> None:
-    pipeline, store, poster, runner = make(tmp_path)
+    pipeline, store, poster, access = make(tmp_path)
     pipeline.run()
     done = store.by_status(ActionStatus.DONE)[0]
     replies = poster.replies[done.post_id]
     assert kinds(replies) == ["description", "commands", "output"]
     assert "apt-get install" in replies[1] and "```" in replies[1]
     assert replies[2] == "Output:\n```\nnone - dry run\n```"
-    assert not any("apt-get" in " ".join(call) for call in runner.calls)  # no command ran
+    assert access.jobs == []                               # no command ran
     assert title(poster, done.post_id).startswith("✅ [dry run] host — ")
     approved, ended = text(poster, done.post_id).split("\n")
     assert approved.startswith("**Approved automatically at ") and approved.endswith(" (dry run).**")
@@ -143,13 +149,10 @@ def test_a_second_run_keeps_the_waiting_requests(tmp_path: Path) -> None:
 
 
 def test_a_request_with_another_fix_of_the_same_kind_says_superseded(tmp_path: Path) -> None:
-    pipeline, store, poster, runner = make(tmp_path)
+    pipeline, store, poster, access = make(tmp_path)
     pipeline.run()
     kernel = [a for a in store.by_status(ActionStatus.AWAITING) if a.kind is FixKind.APT_UPGRADE][0]
-    host = trivy_report(("CVE-1", "openssl", "1", "2", "CRITICAL"))
-    runner.rules.insert(0, (["docker", "run", "--rm", "--read-only"],
-                   lambda argv, stdin: CommandResult(tuple(argv), 0, host if "rootfs" in argv else
-                                                     json.dumps({"Results": []}), "")))
+    scan_host(access, trivy_report(("CVE-1", "openssl", "1", "2", "CRITICAL")))
     pipeline.run()                                         # openssl is another apt fix of the host
     assert title(poster, kernel.post_id) == f"[dry run] host — {kernel.summary}"
     assert text(poster, kernel.post_id).startswith("**Superseded at ") and "info:" not in text(poster, kernel.post_id)
@@ -161,17 +164,15 @@ def test_a_request_with_another_fix_of_the_same_kind_says_superseded(tmp_path: P
     assert kinds(poster.replies[kernel.post_id]) == ["description"]
 
 
-def no_findings(runner: FakeRunner) -> None:
-    empty = json.dumps({"Results": []})
-    runner.rules.insert(0, (["docker", "run", "--rm", "--read-only"],
-                            lambda argv, stdin: CommandResult(tuple(argv), 0, empty, "")))
+def no_findings(access: FakeHost) -> None:
+    access.scan = lambda run: result(json.dumps({"Results": []}))
 
 
 def test_a_request_whose_problem_is_gone_says_resolved(tmp_path: Path) -> None:
-    pipeline, store, poster, runner = make(tmp_path)
+    pipeline, store, poster, access = make(tmp_path)
     pipeline.run()
     first = store.by_status(ActionStatus.AWAITING)
-    no_findings(runner)
+    no_findings(access)
     pipeline.run()
     for old in first:
         assert title(poster, old.post_id).startswith("✅ ") and "actions" not in poster.attachment(old.post_id)
@@ -219,11 +220,8 @@ def test_unignore_puts_the_fix_back_into_its_first_state(tmp_path: Path) -> None
 
 
 def test_a_new_critical_fix_that_needs_a_person_mentions(tmp_path: Path) -> None:
-    pipeline, store, poster, runner = make(tmp_path)
-    host = trivy_report(("CVE-9", "linux-image-6.8-generic", "1", "2", "CRITICAL"))
-    runner.rules.insert(0, (["docker", "run", "--rm", "--read-only"],
-                   lambda argv, stdin: CommandResult(tuple(argv), 0, host if "rootfs" in argv else
-                                                     json.dumps({"Results": []}), "")))
+    pipeline, store, poster, access = make(tmp_path)
+    scan_host(access, trivy_report(("CVE-9", "linux-image-6.8-generic", "1", "2", "CRITICAL")))
     pipeline.run()
     assert str(poster.messages[0]["text"]).endswith("@all: a new critical fix needs you.")
     posts = len(poster.messages)
@@ -255,14 +253,14 @@ def test_a_normal_run_deletes_the_dry_fixes_and_ignores_them(tmp_path: Path) -> 
     dry, store, poster, _ = make(tmp_path)
     dry.run()
     dry_posts = set(poster.channel)                        # the dry summary and the three dry fixes
-    normal, _, _, runner = make(tmp_path, dry=False, poster=poster)
+    normal, _, _, access = make(tmp_path, dry=False, poster=poster)
     normal.run()
     assert dry_posts <= set(poster.deleted) and not dry_posts & set(poster.channel)
     assert store.dry_posts() == [] and not store.by_status(*ActionStatus, dry=True)
     summary = str(poster.messages[4]["text"])
     assert "(dry run)" not in summary and "New since the last scan: 3" in summary
     done = store.by_status(ActionStatus.DONE)
-    assert [a.dry for a in done] == [False] and any("apt-get" in " ".join(call) for call in runner.calls)
+    assert [a.dry for a in done] == [False] and access.jobs == [("upgrade-packages", "openssl")]
     assert poster.replies[done[0].post_id][-1].startswith("Output:\n```\nok: ")
     assert not title(poster, done[0].post_id).count("[dry run]")
 
@@ -272,15 +270,15 @@ def test_a_dry_run_does_not_touch_the_normal_fixes(tmp_path: Path) -> None:
     normal.run()
     waiting = store.by_status(ActionStatus.AWAITING, dry=False)
     before = {a.post_id: poster.channel[a.post_id] for a in waiting}
-    dry, _, _, dry_runner = make(tmp_path, poster=poster)
-    no_findings(dry_runner)                               # a dry run would resolve them, if it saw them
+    dry, _, _, dry_access = make(tmp_path, poster=poster)
+    no_findings(dry_access)                               # a dry run would resolve them, if it saw them
     dry.run()
     assert {a.post_id: poster.channel[a.post_id] for a in waiting} == before
     assert [a.id for a in store.by_status(ActionStatus.AWAITING, dry=False)] == [a.id for a in waiting]
     pull = [a for a in waiting if a.kind is FixKind.PULL_RECREATE][0]
     click(store, poster, dry, "approve", pull.id)          # a normal fix runs its commands, also from a dry service
     dry.run_approved()
-    assert any(call[-4:] == ["up", "-d", "--no-deps", "ollama"] for call in dry_runner.calls)
+    assert dry_access.jobs == [("update-compose-services", "ollama", "ollama")]
     ended = store.get(pull.id)
     assert ended is not None and ended.status is ActionStatus.DONE and not ended.dry
 
@@ -299,7 +297,7 @@ def test_the_summary_lists_the_waiting_fixes_with_a_link_to_each_post(tmp_path: 
 
 
 def test_the_limit_keeps_the_most_severe_new_fixes(tmp_path: Path) -> None:
-    pipeline, store, poster, runner = make(tmp_path)
+    pipeline, store, poster, _ = make(tmp_path)
     pipeline._settings = replace(pipeline._settings, limits=LimitSettings(approve=1, manual=1))
     pipeline.run()
     waiting = store.by_status(ActionStatus.AWAITING)
@@ -312,19 +310,15 @@ def test_the_limit_keeps_the_most_severe_new_fixes(tmp_path: Path) -> None:
 
 
 def test_the_old_kernels_are_removed_automatically_without_a_reboot(tmp_path: Path) -> None:
-    pipeline, store, poster, runner = make(tmp_path, dry=False, running_kernel="7.0.0-44-generic")
-    old = trivy_report(("CVE-7", "linux-headers-7.0.0-43-generic", "7.0.0-43.43", "7.0.0-44.44", "HIGH"),
-                       ("CVE-7", "linux-modules-7.0.0-43-generic", "7.0.0-43.43", "7.0.0-44.44", "HIGH"))
-    runner.rules.insert(0, (["docker", "run", "--rm", "--read-only"],
-                            lambda argv, stdin: CommandResult(tuple(argv), 0, old if "rootfs" in argv else
-                                                              json.dumps({"Results": []}), "")))
+    pipeline, store, poster, access = make(tmp_path, dry=False, running_kernel="7.0.0-44-generic")
+    scan_host(access, trivy_report(
+        ("CVE-7", "linux-headers-7.0.0-43-generic", "7.0.0-43.43", "7.0.0-44.44", "HIGH"),
+        ("CVE-7", "linux-modules-7.0.0-43-generic", "7.0.0-43.43", "7.0.0-44.44", "HIGH")))
     pipeline.run()
     [fix] = store.by_status(ActionStatus.DONE)
     assert fix.kind is FixKind.REMOVE_OLD_KERNELS and fix.summary.startswith("fix remove_old_kernels")
     assert len(fix.finding_keys) == 2 and not store.by_status(ActionStatus.AWAITING)
-    [remove] = [call for call in runner.calls if "autoremove" in call]
-    assert remove[remove.index("apt-get"):][:4] == ["apt-get", "autoremove", "--purge", "-y"]
-    assert not any("install" in call for call in runner.calls)
+    assert access.jobs == [("autoremove-packages",)]
     assert "Automatic (runs now): 🟠 1 high" in str(poster.messages[0]["text"])
 
 
@@ -340,3 +334,28 @@ def test_a_run_replaces_the_summary_of_the_earlier_run_of_the_same_type(tmp_path
     normal.run()
     last = [p for p, m in poster.channel.items() if str(m.get("text", "")).startswith("#### Security scan")]
     assert len(first) == 1 and len(last) == 1 and first != last and first[0] in poster.deleted
+
+
+def test_the_grouped_library_fixes_supersede_an_old_mixed_fix(tmp_path: Path) -> None:
+    pipeline, store, poster, access = make(tmp_path)
+    access.add("security_scanner", "sha256:5", "security_scanner:latest", "security_scanner", "security_scanner")
+    vuln = {"VulnerabilityID": "CVE-5", "PkgName": "requests", "InstalledVersion": "1", "FixedVersion": "2",
+            "Severity": "HIGH"}
+    local = json.dumps({"Results": [
+        {"Target": "Python", "Type": "python-pkg", "Vulnerabilities": [vuln]},
+        {"Target": "usr/local/bin/tool", "Type": "gobinary",
+         "Vulnerabilities": [{**vuln, "VulnerabilityID": "CVE-6", "PkgName": "golang.org/x/net"}]}]})
+    access.scan = lambda run: result(local if "--input" in run.args else json.dumps({"Results": []}))
+    target = "image-security_scanner-latest"
+    old = FixAction(id="old", run_id="r0", key=f"manual:{target}:libraries:000000000000", kind=FixKind.MANUAL,
+                    target_ids=(target,), packages=(), risk=Risk.HIGH, impact=Impact.HIGH, summary="mixed",
+                    effect="e", manual_steps=(), finding_keys=(), status=ActionStatus.MANUAL,
+                    post_id=poster.post({"text": "old"}), dry=True, token="t")
+    store.add_action(old)
+    pipeline.run()
+    gone = store.get("old")
+    assert gone is not None and gone.status is ActionStatus.SUPERSEDED
+    manual = store.by_status(ActionStatus.MANUAL)
+    assert sorted(a.key.split(":")[2] for a in manual) == ["libraries", "libraries-go"]
+    go = next(a for a in manual if ":libraries-go:" in a.key)
+    assert "`/usr/local/bin/tool`" in go.manual_steps[0]

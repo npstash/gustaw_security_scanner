@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 import yaml
-from fakes import FakePoster, FakeRunner, cli_host, container, docker_inventory, settings
+from fakes import FakeHost, FakePoster, settings
 
 from security_scanner.approvals import Approvals
-from security_scanner.config import ConfigError, Folders, parse
+from security_scanner.config import ConfigError, parse
 from security_scanner.executor import Executor, FixError
 from security_scanner.fixposts import FixPosts
 from security_scanner.mattermost import ApiPoster
@@ -32,37 +32,43 @@ def action(kind: FixKind = FixKind.APT_UPGRADE, packages: tuple[str, ...] = ("op
                      dry=dry)
 
 
-def executor(runner: FakeRunner | None = None) -> Executor:
-    folders = Folders(Path("/c"), Path("/d"), Path("/s"), Path("/k"), "/hc", "/hc-trivy")
-    return Executor(cli_host(runner or FakeRunner(), folders))
+def executor(host: FakeHost | None = None) -> Executor:
+    return Executor(host or FakeHost())
 
 
-def test_apt_fix_runs_only_apt_in_the_host_namespaces() -> None:
-    runner = FakeRunner()
-    runner.on(["docker", "run", "--rm", "--privileged"], "")
-    fix = executor(runner)
+def test_apt_fix_runs_only_the_upgrade_of_the_packages() -> None:
+    host = FakeHost(reboot_required=True)
+    fix = executor(host)
     outcome = fix.execute(action(), fix.steps(action(), []))
     assert outcome.ok, outcome.text
-    install = runner.calls[1]
-    assert install[:3] == ["docker", "run", "--rm"] and "--privileged" in install and "--pid=host" in install
-    assert install[install.index("--") + 1:][:1] == ["env"]
-    assert install[-1] == "openssl" and "--only-upgrade" in install
-    assert "NEEDRESTART_MODE=l" in install
-    assert outcome.text.splitlines()[-1] == "A reboot is necessary."   # test -f /run/reboot-required gave 0
+    assert host.jobs == [("upgrade-packages", "openssl")]
+    assert outcome.text.splitlines()[-1] == "A reboot is necessary."
 
 
 def test_a_kernel_fix_runs_autoremove_and_other_apt_fixes_do_not() -> None:
-    kernel = [step.display for step in executor().steps(action(packages=("linux-generic", "linux-image-generic")), [])]
-    assert len(kernel) == 4 and kernel[2].startswith("on host (root): env ")
-    assert "apt-get autoremove --purge -y" in kernel[2]
-    assert kernel[3] == "on host (root): test -f /run/reboot-required"
-    assert len(executor().steps(action(packages=("openssl",)), [])) == 3
+    host = FakeHost()
+    fix = executor(host)
+    kernel = action(packages=("linux-generic", "linux-image-generic"))
+    outcome = fix.execute(kernel, fix.steps(kernel, []))
+    assert host.jobs == [("upgrade-packages", "linux-generic", "linux-image-generic"), ("autoremove-packages",)]
+    assert outcome.ok and sum("reboot" in line for line in outcome.text.splitlines()) == 1
+    assert len(executor().steps(action(packages=("openssl",)), [])) == 1
 
 
 def test_remove_old_kernels_runs_autoremove() -> None:
-    shown = [step.display for step in executor().steps(action(FixKind.REMOVE_OLD_KERNELS, ()), [])]
-    assert len(shown) == 2 and "apt-get autoremove --purge -y -q" in shown[0] and "purge " not in shown[0][:30]
-    assert shown[1].endswith("test -f /run/reboot-required")
+    host = FakeHost()
+    fix = executor(host)
+    old = action(FixKind.REMOVE_OLD_KERNELS, ())
+    assert fix.execute(old, fix.steps(old, [])).ok and host.jobs == [("autoremove-packages",)]
+
+
+def test_a_failed_step_stops_the_fix() -> None:
+    host = FakeHost(job_exit_code=100)
+    fix = executor(host)
+    kernel = action(packages=("linux-generic",))
+    outcome = fix.execute(kernel, fix.steps(kernel, []))
+    assert not outcome.ok and outcome.text.startswith("failed (100): upgrade-packages")
+    assert host.jobs == [("upgrade-packages", "linux-generic")]       # no autoremove after the failure
 
 
 def test_apt_fix_refuses_a_bad_package_name() -> None:
@@ -71,36 +77,38 @@ def test_apt_fix_refuses_a_bad_package_name() -> None:
 
 
 def test_a_dry_fix_runs_no_command() -> None:
-    runner = FakeRunner()
-    fix_executor = executor(runner)
+    host = FakeHost()
+    fix_executor = executor(host)
     fix = action(dry=True)
     steps = fix_executor.prepare(fix)
-    shown = [step.display for step in steps]
-    assert shown[0].startswith("on host (root): env DEBIAN_FRONTEND=noninteractive")
-    assert not any("nsenter" in line or "--privileged" in line for line in shown)
+    assert steps[0].display.startswith("upgrade-packages: apt-get update")
     outcome = fix_executor.execute(fix, steps)
-    assert outcome.ok and outcome.text == "none - dry run" and runner.calls == []
+    assert outcome.ok and outcome.text == "none - dry run" and host.jobs == []
 
 
 def test_pull_recreate_uses_the_compose_labels_of_the_current_containers() -> None:
-    runner = FakeRunner()
-    docker_inventory(runner, [container("ollama", "sha256:1", "ollama/ollama", "ollama", "ollama")],
-                     [{"Id": "sha256:1", "RepoDigests": ["ollama/ollama@sha256:" + "1" * 64]}])
-    runner.on(["docker", "run"], "")
-    fix_executor = executor(runner)
+    host = FakeHost()
+    host.add("ollama", "sha256:1", "ollama/ollama", "ollama", "ollama", digests=("ollama/ollama@sha256:" + "1" * 64,))
+    host.add("ollama-web", "sha256:1", "ollama/ollama", "ollama", "web")
+    host.add("other", "sha256:1", "ollama/ollama", "other", "x")
+    fix_executor = executor(host)
     fix = action(FixKind.PULL_RECREATE, (), targets=("image-ollama-ollama",))
     outcome = fix_executor.execute(fix, fix_executor.prepare(fix))
     assert outcome.ok, outcome.text
-    host_cmds = [c[c.index("--") + 1:] for c in runner.calls if c[:2] == ["docker", "run"]]
-    assert host_cmds[0][:4] == ["docker", "compose", "--project-name", "ollama"]
-    assert host_cmds[0][-2:] == ["pull", "ollama"] and host_cmds[1][-4:] == ["up", "-d", "--no-deps", "ollama"]
+    assert host.jobs == [("update-compose-services", "ollama", "ollama", "web"),
+                         ("update-compose-services", "other", "x")]
+
+
+def test_pull_recreate_refuses_a_bad_project_name() -> None:
+    host = FakeHost()
+    host.add("x", "sha256:1", "x/x", "Bad Project", "x", digests=("x/x@sha256:" + "1" * 64,))
+    with pytest.raises(FixError, match="Compose project name"):
+        executor(host).prepare(action(FixKind.PULL_RECREATE, (), targets=("image-x-x",)))
 
 
 def test_pull_recreate_stops_if_the_target_is_gone() -> None:
-    runner = FakeRunner()
-    docker_inventory(runner, [], [])
     with pytest.raises(FixError, match="no Compose container"):
-        executor(runner).prepare(action(FixKind.PULL_RECREATE, (), targets=("image-gone",)))
+        executor().prepare(action(FixKind.PULL_RECREATE, (), targets=("image-gone",)))
 
 
 def test_manual_and_waiting_fixes_have_no_command() -> None:
@@ -222,6 +230,20 @@ def test_a_dry_run_is_not_a_setting() -> None:
     for removed in ("dry_run", "apply_fixes"):
         with pytest.raises(ConfigError, match="only scan --dry-run"):
             parse({**raw, removed: True})
+
+
+def test_the_hostops_socket_has_a_default_and_is_required() -> None:
+    raw = yaml.safe_load((PROJECT / "config" / "config.example.yaml").read_text())
+    raw["trivy"]["image"] = "aquasec/trivy:0.76.2@sha256:" + "b" * 64
+    raw["deployment"]["host_clone"] = "/home/u/repos/deployment_h"
+    assert parse(raw).docker.hostops == "/run/gustaw/hostops.sock"
+    assert "self_image" not in raw["docker"]
+    del raw["docker"]["hostops"]
+    assert parse(raw).docker.hostops == "/run/gustaw/hostops.sock"
+    for bad in ("", "hostops.sock"):
+        raw["docker"]["hostops"] = bad
+        with pytest.raises(ConfigError, match="docker.hostops"):
+            parse(raw)
 
 
 class FakeApi(ApiPoster):

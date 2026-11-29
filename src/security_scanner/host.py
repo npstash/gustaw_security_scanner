@@ -1,10 +1,7 @@
 """Docker and the host for the scanner: the interface, and the data that its implementations give.
 
-Two implementations exist:
-
-- hostops.HostopsHost: the host operation service hostops of the host (project gustaw_vaultkeeper). The container
-  has no Docker socket.
-- docker_cli.DockerCliHost: the Docker CLI with the Docker socket, for a host without hostops.
+The implementation is hostops.HostopsHost: the host operation service hostops of the host (project
+gustaw_vaultkeeper). The container has no Docker CLI and no Docker socket. The tests use a fake of the interface.
 """
 from __future__ import annotations
 
@@ -18,7 +15,7 @@ IMAGE_SOURCE = "image:"  # a mount source image:<image ID>: the image as a tar f
 
 
 class HostError(RuntimeError):
-    """Docker or the host operation service cannot give the data."""
+    """The host operation service cannot give the data."""
 
 
 @dataclass(frozen=True)
@@ -80,7 +77,6 @@ class Step:
 
     display: str  # the command for a report
     run: Callable[[], StepResult] = field(compare=False, repr=False)
-    check: bool = True  # false: a non-zero return code is a result, not an error
 
     def report(self, result: StepResult) -> tuple[str, ...]:
         """The output lines of a step that did not fail."""
@@ -89,11 +85,10 @@ class Step:
 
 @dataclass(frozen=True)
 class ComposeServices:
-    """The services of one Compose project, from the Compose labels of the containers."""
+    """The services of one Compose project, from the Compose labels of the containers. hostops finds the folder and
+    the compose files of the project itself."""
 
     project: str
-    working_dir: str
-    config_files: tuple[str, ...]
     services: tuple[str, ...]
 
 
@@ -101,7 +96,7 @@ REBOOT_LINES = ("No reboot is necessary.", "A reboot is necessary.")
 
 
 class HostAccess(ABC):
-    """Docker and the host. Each value of a fix is checked before it gets here."""
+    """Docker and the host through hostops. Each value of a fix is checked before it gets here."""
 
     @abstractmethod
     def containers(self) -> list[ContainerInfo]:
@@ -120,19 +115,19 @@ class HostAccess(ABC):
         """The content of a file in a running container, as stdout."""
 
     @abstractmethod
-    def upgrade_steps(self, fix_id: str, packages: tuple[str, ...], autoremove: bool) -> list[Step]:
+    def upgrade_steps(self, packages: tuple[str, ...], autoremove: bool) -> list[Step]:
         """apt-get update and the upgrade of the packages; with `autoremove`, then apt-get autoremove --purge.
 
         The last step reports if a reboot is necessary.
         """
 
     @abstractmethod
-    def autoremove_steps(self, fix_id: str) -> list[Step]:
+    def autoremove_steps(self) -> list[Step]:
         """apt-get autoremove --purge: the packages that apt marks as removable, the old kernels included.
 
         The last step reports if a reboot is necessary.
         """
 
     @abstractmethod
-    def compose_steps(self, fix_id: str, project: ComposeServices) -> list[Step]:
+    def compose_steps(self, project: ComposeServices) -> list[Step]:
         """docker compose pull, then up, of the services of one project."""

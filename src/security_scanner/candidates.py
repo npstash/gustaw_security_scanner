@@ -10,10 +10,11 @@ from datetime import datetime, timezone
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from .config import Settings
+from .config import DeploymentSettings, LocalImage, Settings
 from .models import Candidate, Finding, FixKind, Impact, Risk, Target, TargetKind, finding_key, max_risk
 from .registry import RegistryError, parse_reference
-from .steps import aio_steps, host_library_steps, kernel_steps, library_steps, snapshot_steps, tag_steps
+from .steps import (aio_steps, build_file_steps, go_binary_steps, host_library_steps, kernel_steps,
+                    python_library_steps, snapshot_steps, tag_steps)
 from .upstream import ImageUpdate
 
 APT_PACKAGE_TYPES = frozenset({"ubuntu", "debian"})
@@ -269,17 +270,59 @@ def _local_candidates(target: Target, fixable: list[Finding], settings: Settings
             steps=snapshot_steps(target, local, settings.deployment, snapshot) if local is not None else (),
             facts=("the Ubuntu archive has the fixed OS packages; a newer apt snapshot installs them",),
         ))
-    if lib_findings:
-        result.append(Candidate(
-            key=f"manual:{target.id}:libraries:{_hash(f'{f.package}={f.fixed}' for f in lib_findings)}",
-            kind=FixKind.MANUAL, target_ids=(target.id,), packages=(),
-            finding_keys=tuple(finding_key(f) for f in lib_findings),
-            risk=max_risk(*(f.risk for f in lib_findings)), impact=Impact.HIGH,
-            reason="The libraries are pinned in the project: new pins are a change of the code.",
-            default_summary=f"Raise the pinned libraries of {target.image_ref}",
-            steps=library_steps(target, lib_findings, local, settings.deployment) if local is not None else (),
-        ))
+    groups: dict[str, list[Finding]] = {}
+    for finding in lib_findings:
+        groups.setdefault(library_group(finding.package_type), []).append(finding)
+    for name in sorted(groups):
+        result.append(_library_candidate(target, name, groups[name], local, settings.deployment))
     return result
+
+
+PYTHON_PACKAGE_TYPES = frozenset({"python-pkg", "pip", "pipenv", "poetry", "uv"})
+GO_BINARY_TYPES = frozenset({"gobinary"})
+PYTHON_GROUP = "python"
+GO_GROUP = "go"
+LibrarySteps = Callable[[Target, list[Finding], LocalImage, DeploymentSettings], tuple[str, ...]]
+
+
+def library_group(package_type: str) -> str:
+    """The group of a library finding of a local image: python, go, or its Trivy type, e.g. node-pkg."""
+    if package_type in PYTHON_PACKAGE_TYPES:
+        return PYTHON_GROUP
+    if package_type in GO_BINARY_TYPES:
+        return GO_GROUP
+    return re.sub(r"[^a-z0-9_.-]+", "-", package_type.lower()).strip("-") or "unknown"
+
+
+def _library_candidate(target: Target, group: str, members: list[Finding], local: LocalImage | None,
+                       deployment: DeploymentSettings) -> Candidate:
+    """One manual fix for each group of the libraries of a local image.
+
+    The key of the Python group is manual:<target>:libraries:<hash>. The key of each other group is
+    manual:<target>:libraries-<group>:<hash>.
+    """
+    steps: LibrarySteps
+    if group == PYTHON_GROUP:
+        part, steps = "libraries", python_library_steps
+        reason = "The libraries are pinned in the project: new pins are a change of the code."
+        summary = f"Raise the pinned Python packages of {target.image_ref}"
+    elif group == GO_GROUP:
+        part, steps = f"libraries-{group}", go_binary_steps
+        reason = "The Go binaries come from the image build: a newer source is a change of the Dockerfile."
+        summary = f"Raise the source of the Go binaries of {target.image_ref}"
+    else:
+        part, steps = f"libraries-{group}", build_file_steps
+        reason = "The files come from the image build: a newer source is a change of the Dockerfile."
+        summary = f"Raise the source of the {group} packages of {target.image_ref}"
+    return Candidate(
+        key=f"manual:{target.id}:{part}:{_hash(f'{f.package}={f.fixed}' for f in members)}",
+        kind=FixKind.MANUAL, target_ids=(target.id,), packages=(),
+        finding_keys=tuple(finding_key(f) for f in members),
+        risk=max_risk(*(f.risk for f in members)), impact=Impact.HIGH,
+        reason=reason if local is not None else "The image is not in deployment.local_images of the configuration.",
+        default_summary=summary,
+        steps=steps(target, members, local, deployment) if local is not None else (),
+    )
 
 
 def _registry_candidates(target: Target, fixable: list[Finding], settings: Settings,

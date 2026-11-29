@@ -21,9 +21,7 @@ from types import FrameType
 
 from . import dependencies, secrets_proxy
 from .config import ConfigError, Folders, Settings, environment, load
-from .docker_cli import DockerCliHost
 from .executor import Executor
-from .host import HostAccess
 from .hostops import HostopsHost
 from .lock import HostLock
 from .mattermost import ApiPoster, PostError
@@ -31,7 +29,6 @@ from .pipeline import Pipeline
 from .broker import BrokerAsker
 from .planner import Planner
 from .registry import HttpRegistry
-from .runner import SubprocessRunner
 from .service import Service
 from .store import Store, StoreError
 
@@ -52,7 +49,8 @@ def _build(settings: Settings, folders: Folders) -> tuple[Store, Pipeline, ApiPo
     secrets = secrets_proxy.open_secrets(settings.credentials, lambda name: dependencies.find(name, PROJECT))
     mm = settings.mattermost
     poster = ApiPoster(mm.base_url, secrets.get_secret(mm.token_secret), mm.channel)
-    host = host_access(settings, folders)
+    log.info("host access: hostops at %s", settings.docker.hostops)
+    host = HostopsHost(settings.docker.hostops)
     store = Store(folders.data / "state.db")
     pipeline = Pipeline(host, settings, folders, store, poster,
                         Planner(BrokerAsker(settings.planner, secrets.get_secret("broker_username"),
@@ -60,15 +58,6 @@ def _build(settings: Settings, folders: Folders) -> tuple[Store, Pipeline, ApiPo
                         Executor(host),
                         HostLock(folders.data / "host.lock"), HttpRegistry())
     return store, pipeline, poster
-
-
-def host_access(settings: Settings, folders: Folders) -> HostAccess:
-    """hostops if docker.hostops gives its socket, else the Docker CLI with the Docker socket."""
-    if settings.docker.hostops:
-        log.info("host access: hostops at %s", settings.docker.hostops)
-        return HostopsHost(settings.docker.hostops)
-    log.info("host access: the Docker CLI")
-    return DockerCliHost(SubprocessRunner(), settings.docker.self_image, folders.cache, folders.host_cache)
 
 
 def main(argv: list[str] | None = None) -> int:

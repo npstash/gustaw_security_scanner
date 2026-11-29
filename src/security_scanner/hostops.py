@@ -1,6 +1,6 @@
 """Docker and the host through the host operation service hostops (project gustaw_vaultkeeper).
 
-The container of the scanner then needs no Docker socket, no nsenter and no privileged container. Each request is
+The container of the scanner has no Docker CLI, no Docker socket and no privileged container. Each request is
 one JSON line on the Unix socket of hostops, on its own connection. Each answer is one JSON line (DESIGN 8.2 of
 gustaw_vaultkeeper): ``{"ok": true, "result": ...}``, or ``{"ok": false, "error": "not-granted | invalid-request |
 failed"}``. run-container sends the frames ``{"stream": "stdout | stderr", "data": <base64>}``, then
@@ -262,19 +262,19 @@ class HostopsHost(HostAccess):
 
         return Step(display=display, run=run)
 
-    def upgrade_steps(self, fix_id: str, packages: tuple[str, ...], autoremove: bool) -> list[Step]:
+    def upgrade_steps(self, packages: tuple[str, ...], autoremove: bool) -> list[Step]:
         steps = [self._job({"op": "upgrade-packages", "packages": list(packages)},
                            "hostops upgrade-packages: apt-get update, then apt-get install --only-upgrade "
                            + " ".join(packages), JOB_TIMEOUT_S + MARGIN_S, report_reboot=not autoremove)]
         if autoremove:
-            steps += self.autoremove_steps(fix_id)
+            steps += self.autoremove_steps()
         return steps
 
-    def autoremove_steps(self, fix_id: str) -> list[Step]:
+    def autoremove_steps(self) -> list[Step]:
         return [self._job({"op": "autoremove-packages"}, "hostops autoremove-packages: apt-get autoremove --purge -y",
                           JOB_TIMEOUT_S + MARGIN_S, report_reboot=True)]
 
-    def compose_steps(self, fix_id: str, project: ComposeServices) -> list[Step]:
+    def compose_steps(self, project: ComposeServices) -> list[Step]:
         """hostops finds the folder and the compose files of the project itself, from the labels of its containers."""
         services = " ".join(project.services)
         return [self._job({"op": "update-compose-services", "project": project.project,

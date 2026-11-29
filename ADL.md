@@ -120,3 +120,11 @@
 - 20261128-25 Opus-5.5 082f56729dae A request that hostops refuses or cannot do is a failed scan target or a failed fix step with the error of hostops; it stops no run
 - 20261128-26 Nestor 082f56729dae Remove the fix kind aio_update; the first open of state.db by the new version deletes the old aio_update fixes once, in a transaction
 - 20261128-27 Nestor 6b18f9f1643e The image build installs ca-certificates from the live archive first and stops when the apt snapshot cannot be read
+- 20261129-01 Nestor 7471b08a630d The scanner uses only hostops; no Docker CLI and no Docker socket
+- 20261129-02 Nestor 7471b08a630d The library findings of a local image get one manual fix for each group of their Trivy type: Python packages get the pin steps, Go binaries get the steps for their source in the Dockerfile with their files and fixed module versions, and each other type gets a generic step for its source in the Dockerfile with its files and fixed versions
+- 20261129-03 Opus-5.5 7471b08a630d docker.hostops has the default /run/gustaw/hostops.sock; an empty value or a relative path is a configuration error
+- 20261129-04 Opus-5.5 7471b08a630d prepare.sh always deploys the hostops grants of the project and stops if the process user cannot write to /run/gustaw/hostops.sock
+- 20261129-05 Opus-5.5 7471b08a630d HostAccess stays an interface with the implementation HostopsHost and an in-memory fake for the unit tests
+- 20261129-06 Opus-5.5 7471b08a630d The Python steps of a local image say "of each component" only if deployment.local_images.<image>.dockerfile is below components/
+- 20261129-07 Opus-5.5 7471b08a630d The key of the Python library fix stays manual:<target>:libraries:<hash>; the key of each other library group is manual:<target>:libraries-<group>:<hash>, with the group go for gobinary and the Trivy type for each other type
+- 20261129-08 Opus-5.5 7471b08a630d The locations of a finding are the PkgPath of each Trivy vulnerability, else the Target of its result

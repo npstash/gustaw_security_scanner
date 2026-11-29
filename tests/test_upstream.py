@@ -5,11 +5,12 @@ import json
 import sqlite3
 from pathlib import Path
 
-from fakes import FakeAsker, FakeRegistry, FakeRunner, cli_host, settings, trivy_report
+from fakes import FakeAsker, FakeHost, FakeRegistry, settings, trivy_report
 
 from security_scanner.candidates import build
 from security_scanner.config import Folders
 from security_scanner.executor import Executor
+from security_scanner.host import ContainerRun
 from security_scanner.exposure import caddy_sites, describe
 from security_scanner.models import (ActionStatus, ComposeRef, Finding, FixAction, FixKind, Impact, Risk, ScanMethod,
                                      Target, TargetKind)
@@ -57,24 +58,21 @@ def test_caddy_sites_and_exposure() -> None:
 
 
 def folders(tmp_path: Path) -> Folders:
-    return Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k", "/hc", "/hc-trivy")
+    return Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k", "/hc-trivy")
 
 
 def test_upstream_finds_a_rebuilt_tag_and_a_patch_tag(tmp_path: Path) -> None:
-    runner = FakeRunner()
-
-    def trivy(argv: list[str], stdin: str | None) -> CommandResult:
-        ref = argv[-1]
+    def trivy(run: ContainerRun) -> CommandResult:
+        ref = run.args[-1]
         vulns = [] if ref.endswith(REBUILT) else [("CVE-1", "musl", "1", "2", "HIGH")] if ref.endswith(PATCH) else []
-        return CommandResult(tuple(argv), 0, trivy_report(*vulns, package_type="alpine"), "")
+        return CommandResult(("hostops", "run-container", run.image), 0, trivy_report(*vulns, package_type="alpine"), "")
 
-    runner.on_call(["docker", "run"], trivy)
     target = Target(id="caddy", kind=TargetKind.IMAGE, name="caddy:2.11.9-alpine", method=ScanMethod.REMOTE,
                     image_ref="caddy:2.11.9-alpine", digest_ref=f"caddy@{LOCAL}")
     findings = [Finding("caddy", "CVE-1", "musl", "alpine", "1", "2", "HIGH"),
                 Finding("caddy", "CVE-2", "ssl", "alpine", "1", "2", "CRITICAL")]
     registry = FakeRegistry(REBUILT, ["2.11.9-alpine", "2.11.10-alpine"], {"2.11.10-alpine": PATCH})
-    scanner = TrivyScanner(cli_host(runner, folders(tmp_path)), settings().trivy, folders(tmp_path))
+    scanner = TrivyScanner(FakeHost(scan=trivy), settings().trivy, folders(tmp_path))
     checker = UpstreamChecker(registry, scanner)
     update = checker.check(target, findings)
     assert update.rebuilt == REBUILT and update.rebuilt_fixes == {("musl", "CVE-1"), ("ssl", "CVE-2")}

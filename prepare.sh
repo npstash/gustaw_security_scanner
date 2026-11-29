@@ -9,12 +9,9 @@
 # Without a service user, the process runs as the user that deploys, with the XDG folders of this user.
 # Grants files: hostops-grants.yaml and vaultkeeper-grants.yaml of the project, and each .override.yaml of the folder
 # of FILE. The script replaces each ${NAME} with its value in .env and writes them into the deploy folder, mode 644.
-# Docker and the host: with hostops-grants.override.yaml beside FILE, the scanner uses the host operation service
-# hostops, and the container gets no Docker socket. Else the script copies compose.docker-socket.yaml into the deploy
-# folder, adds it to COMPOSE_FILE of .env, and finds the GID of the Docker socket. The project always has
-# hostops-grants.yaml: thus only the override file of the host selects hostops.
+# Docker and the host: the scanner uses only the host operation service hostops. The container gets no Docker socket.
+# The script stops if the process user cannot write to the socket of hostops. FILE must mount /run/gustaw.
 # The script changes no host folder or file that exists. It replaces the files of the deploy folder.
-# A variable of the environment gives the Docker socket without hostops: DOCKER_SOCKET (default /var/run/docker.sock).
 set -euo pipefail
 
 SERVICE="security_scanner"
@@ -26,8 +23,8 @@ VAULT="vault-security_scanner"
 MAYA="maya-agent-kit"
 # The daemons of the host that read a grants file of the deploy folder.
 DAEMONS="hostops vaultkeeper"
-# The compose file of the Docker socket, for a host without hostops.
-DOCKER_SOCKET_COMPOSE="compose.docker-socket.yaml"
+# The socket of hostops on the host. compose.override.yaml mounts /run/gustaw at the same path.
+HOSTOPS_SOCKET="/run/gustaw/hostops.sock"
 PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOOKUP="$PROJECT/src/security_scanner/dependencies.py"
 
@@ -81,19 +78,12 @@ as_owner() { if [[ -n "$SERVICE_USER" ]]; then act sudo -n -u "$SERVICE_USER" "$
 read_owner() { if [[ -n "$SERVICE_USER" ]]; then sudo -n -u "$SERVICE_USER" "$@"; else "$@"; fi; }
 VARS="HOST_UID HOST_GID HOST_CONFIG_HOME HOST_DATA_HOME HOST_STATE_HOME HOST_CACHE_HOME"
 
-# Docker and the host: hostops if the host gives hostops grants, else the Docker socket.
-hostops=0
-[[ -n "$override_dir" && -f "$override_dir/hostops-grants.override.yaml" ]] && hostops=1
-if [[ $hostops -eq 1 ]]; then
-    echo "prepare: Docker and the host: hostops; no Docker socket"
-else
-    DOCKER_SOCKET="${DOCKER_SOCKET:-/var/run/docker.sock}"
-    DOCKER_GID="$(stat -c %g "$DOCKER_SOCKET" 2>/dev/null)" || fail "the Docker socket $DOCKER_SOCKET is not found"
-    COMPOSE_FILE="$DEPLOY_DIR/compose.yaml:$DEPLOY_DIR/$DOCKER_SOCKET_COMPOSE"
-    [[ -z "$override" ]] || COMPOSE_FILE="$COMPOSE_FILE:$DEPLOY_DIR/compose.override.yaml"
-    VARS="$VARS DOCKER_GID DOCKER_SOCKET COMPOSE_FILE"
-    echo "prepare: Docker and the host: the Docker socket"
-fi
+# Docker and the host: only hostops. Stop if the process user cannot use its socket: the scanner needs it.
+# This check also runs in a dry run: it changes nothing.
+[[ -S "$HOSTOPS_SOCKET" ]] || fail "the socket of hostops $HOSTOPS_SOCKET is not found. Install and start hostops \
+(project gustaw_vaultkeeper) first: the scanner has no Docker socket."
+read_owner test -w "$HOSTOPS_SOCKET" || fail "the user ${SERVICE_USER:-$(id -un)} cannot write to $HOSTOPS_SOCKET"
+echo "prepare: Docker and the host: hostops at $HOSTOPS_SOCKET"
 
 if [[ -n "$override" ]]; then
     VAULT_DIR="$(python3 "$LOOKUP" "$VAULT" "$PROJECT")" || fail "the vault $VAULT is not found"
@@ -102,18 +92,11 @@ if [[ -n "$override" ]]; then
 fi
 
 # mkdir -p changes no folder that exists. The Trivy cache belongs to the process user: Trivy runs as this user.
-folders=("$HOST_CONFIG_HOME/$APP_FOLDER" "$HOST_DATA_HOME/$APP_FOLDER" "$HOST_STATE_HOME/$APP_FOLDER"
-         "$HOST_CACHE_HOME/$TRIVY_CACHE_FOLDER")
-[[ $hostops -eq 1 ]] || folders+=("$HOST_CACHE_HOME/$APP_FOLDER/images")
-as_owner mkdir -p "${folders[@]}"
+as_owner mkdir -p "$HOST_CONFIG_HOME/$APP_FOLDER" "$HOST_DATA_HOME/$APP_FOLDER" "$HOST_STATE_HOME/$APP_FOLDER" \
+    "$HOST_CACHE_HOME/$TRIVY_CACHE_FOLDER"
 act mkdir -p "$DEPLOY_DIR"
 
 act cp "$PROJECT/compose.yaml" "$DEPLOY_DIR/compose.yaml"
-if [[ $hostops -eq 1 ]]; then
-    [[ ! -e "$DEPLOY_DIR/$DOCKER_SOCKET_COMPOSE" ]] || act rm -f "$DEPLOY_DIR/$DOCKER_SOCKET_COMPOSE"
-else
-    act cp "$PROJECT/$DOCKER_SOCKET_COMPOSE" "$DEPLOY_DIR/$DOCKER_SOCKET_COMPOSE"
-fi
 if [[ -n "$override" ]]; then
     act cp "$override" "$DEPLOY_DIR/compose.override.yaml"
 else
@@ -149,11 +132,10 @@ write_grants() {
     mv -f "$target.prepare.tmp" "$target"
     echo "prepare: wrote $target from $source"
 }
-# A grants file without a source gives no grants: remove the deployed copy. Without hostops, no hostops grants.
+# A grants file without a source gives no grants: remove the deployed copy.
 for daemon in $DAEMONS; do
     for name in "$daemon-grants.yaml" "$daemon-grants.override.yaml"; do
         if [[ "$name" == *.override.yaml ]]; then source="${override_dir:+$override_dir/$name}"; else source="$PROJECT/$name"; fi
-        if [[ "$daemon" == "hostops" && $hostops -eq 0 ]]; then source=""; fi
         if [[ -n "$source" && -f "$source" ]]; then
             write_grants "$source" "$DEPLOY_DIR/$name"
         elif [[ -e "$DEPLOY_DIR/$name" ]]; then

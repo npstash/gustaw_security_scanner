@@ -35,7 +35,7 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeHostop
 
 
 def folders(tmp_path: Path) -> Folders:
-    return Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k", "/unused",
+    return Folders(tmp_path / "c", tmp_path / "d", tmp_path / "s", tmp_path / "k",
                    f"{HOST_CACHE_HOME}/gustaw/security_scanner-trivy")
 
 
@@ -240,8 +240,14 @@ def test_the_compose_file_has_no_docker_socket() -> None:
     assert "group_add" not in service and "docker.sock" not in text and "DOCKER" not in text
     assert any(str(t).startswith("/tmp:") for t in tmpfs)
     assert "security_scanner-trivy" in text and ".cache/gustaw/security_scanner\"" not in text
-    variant = json.dumps(compose("compose.docker-socket.yaml"))
-    assert "/var/run/docker.sock" in variant and "DOCKER_GID" in variant and "SECURITY_SCANNER_HOST_CACHE_DIR" in variant
+    assert not (PROJECT / "compose.docker-socket.yaml").exists()
+
+
+def test_the_image_has_no_docker_cli() -> None:
+    dockerfile = (PROJECT / "Dockerfile").read_text()
+    assert [line for line in dockerfile.splitlines() if line.startswith("FROM ")] == [
+        line for line in dockerfile.splitlines() if line.startswith("FROM ubuntu:")]
+    assert "COPY --from" not in dockerfile and "docker-compose" not in dockerfile
 
 
 def test_folders_give_the_host_folder_of_the_trivy_cache() -> None:
