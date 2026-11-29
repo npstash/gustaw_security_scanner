@@ -27,11 +27,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Python in a venv.
 # ca-certificates from the live archive first: apt needs it for the HTTPS snapshot. A failed snapshot stops the build.
+# /usr/bin/pebble of the base image is not used: the removal removes its findings.
 RUN apt-get update -q \
     && apt-get install -y -q --no-install-recommends ca-certificates \
     && apt-get update -q --snapshot "$APT_SNAPSHOT" --error-on=any \
     && apt-get upgrade -y -q \
     && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates \
+    && rm -f /usr/bin/pebble \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/venv
 

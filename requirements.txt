@@ -7,3 +7,5 @@ packaging==26.3
 # The client library of the Agent Broker: an editable install, because it finds its certificate in its folder.
 # The path is relative to this project: the workspace, a clone beside the broker, and the image (/opt/gustaw/).
 -e ../gustaw_agent_broker/components/client
+# pip of the venv seed (python3 -m venv) is older: this pin upgrades it.
+pip==26.2.0
