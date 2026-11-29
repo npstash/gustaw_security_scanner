@@ -86,7 +86,10 @@ class Pipeline:
         actions = self._limit(self._plan(run_id, fresh, scan, dry), still_open, summary)
         self._count(summary, run_id, actions, still_open, previous)
         found = {(c.kind, t) for c in fixes for t in c.target_ids}
-        self._close(run_id, {a.key for a in still_open}, set(scan.scanned), found, dry)
+        # Without the inventory (None), the run does not know which targets are gone.
+        unscanned: set[str] | None = (None if any(f.startswith("inventory:") for f in scan.failed)
+                                      else {t.id for t in scan.targets} - set(scan.scanned))
+        self._close(run_id, {a.key for a in still_open}, unscanned, found, dry)
         self._report(run_id, summary, actions)
         for action in actions:
             if action.status is ActionStatus.AUTO:
@@ -172,16 +175,20 @@ class Pipeline:
         if links:
             self.fix_posts.update(post_id, summary_message(summary, links))
 
-    def _close(self, run_id: str, kept: set[str], scanned: set[str], found: set[tuple[FixKind, str]],
+    def _close(self, run_id: str, kept: set[str], unscanned: set[str] | None, found: set[tuple[FixKind, str]],
                dry: bool) -> None:
         """Close each earlier open fix of the same type (normal or dry) that this run does not find again.
 
         If this run has another fix of the same kind for the same target, it is Superseded. Else it is Resolved: its
-        header gets a tick. A fix of a target that this run could not scan stays. A fix without a post closes silently.
+        header gets a tick. A fix of a target that this run could not scan stays. A fix of a target that is gone, e.g.
+        the image of an earlier tag, closes. If the inventory failed (unscanned is None), each fix stays. A fix without
+        a post closes silently.
         """
+        if unscanned is None:
+            return
         when = stamp()
         for old in self._store.by_status(ActionStatus.AWAITING, ActionStatus.MANUAL, dry=dry):
-            if old.run_id == run_id or old.key in kept or not set(old.target_ids) <= scanned:
+            if old.run_id == run_id or old.key in kept or set(old.target_ids) & unscanned:
                 continue
             changed = any((old.kind, target) in found for target in old.target_ids)
             new = ActionStatus.SUPERSEDED if changed else ActionStatus.RESOLVED

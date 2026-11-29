@@ -359,3 +359,19 @@ def test_the_grouped_library_fixes_supersede_an_old_mixed_fix(tmp_path: Path) ->
     assert sorted(a.key.split(":")[2] for a in manual) == ["libraries", "libraries-go"]
     go = next(a for a in manual if ":libraries-go:" in a.key)
     assert "`/usr/local/bin/tool`" in go.manual_steps[0]
+
+
+def test_a_fix_of_a_gone_target_resolves_and_a_fix_of_an_unscanned_target_stays(tmp_path: Path) -> None:
+    pipeline, store, poster, access = make(tmp_path)
+    pipeline.run()
+    first = store.by_status(ActionStatus.AWAITING)
+    targets = {t for a in first for t in a.target_ids}
+    assert first and targets
+    pipeline._close("later", set(), targets, set(), True)     # the targets could not be scanned: the fixes stay
+    pipeline._close("later", set(), None, set(), True)        # the inventory failed: the fixes stay
+    assert all(store.get(a.id).status is ActionStatus.AWAITING for a in first)  # type: ignore[union-attr]
+    pipeline._close("later", set(), set(), set(), True)       # the target is gone, e.g. an image of an old tag
+    for old in first:
+        gone = store.get(old.id)
+        assert gone is not None and gone.status is ActionStatus.RESOLVED
+        assert text(poster, old.post_id).startswith("**Resolved at ")

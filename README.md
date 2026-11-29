@@ -28,7 +28,8 @@ One run does these steps:
    a higher risk or impact, the texts and a remark. It returns no command. See "Plan".
 7. **Closed.** Each earlier fix that waits, and that this scan does not find again, closes. If this scan has another
    fix of the same kind for the same target, it is "Superseded at <time>". Else it gets ✅ and "Resolved at <time>
-   (not found by the scan)". A fix of a target that this scan could not scan stays.
+   (not found by the scan)". A fix of a target that this scan could not scan stays. A fix of a target that is gone,
+   e.g. the image of an earlier tag, closes. If the inventory fails, each fix stays.
 8. **Summary.** Mattermost gets one line for each way to apply the fixes (automatic, approval with a service restart,
    approval with a reboot, manual), with the number of fixes by risk. Below each line except the automatic one, a list
    gives each fix that waits: its risk, and its header as a link to its post. The list is sorted by risk, then impact.
