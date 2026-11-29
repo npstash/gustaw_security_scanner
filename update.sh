@@ -32,6 +32,23 @@ main() {
     act() { if [[ $dry -eq 1 ]]; then printf 'update: would run: %s\n' "$*"; else "$@"; fi; }
     git_() { git -C "$project" "$@"; }
 
+    # The images <service>:<commit> of earlier builds. Keep the newest earlier one for a rollback.
+    # Docker does not remove an image that a container uses: such an image stays, with a warning.
+    remove_old_images() {
+        local current="$1" tag kept=0
+        if [[ $dry -eq 1 ]]; then
+            printf 'update: would run: docker image rm of each %s:<commit> except %s and the newest earlier one\n' \
+                "$SERVICE" "$current"
+            return 0
+        fi
+        while IFS= read -r tag; do
+            [[ "$tag" == "latest" || "$tag" == "$current" || "$tag" == "<none>" ]] && continue
+            if [[ $kept -eq 0 ]]; then kept=1; continue; fi
+            act docker image rm "$SERVICE:$tag" \
+                || printf 'update: warning: a container uses %s:%s: it stays\n' "$SERVICE" "$tag" >&2
+        done < <(docker image ls "$SERVICE" --format '{{.CreatedAt}}|{{.Tag}}' | sort -r | cut -d'|' -f2)
+    }
+
     # 1. The branch and the work tree.
     note "check the clone $project"
     [[ "$(id -u)" != "0" ]] || fail "do not run this script as root"
@@ -78,6 +95,9 @@ main() {
         -f "$context/opt/gustaw/security_scanner/Dockerfile" "$context"
 
     # 5. The host folders, the deploy folder and .env.
+    note "remove the old images: keep $SERVICE:latest, $SERVICE:$commit and the newest earlier commit"
+    remove_old_images "$commit"
+
     note "prepare the deploy folder"
     "$project/prepare.sh" "${prepare_args[@]}" || fail "prepare.sh failed"
 
