@@ -16,7 +16,6 @@ LABEL gustaw.base.image=${BASE_IMAGE}
 
 ARG APT_SNAPSHOT=20261128T000000Z
 
-ARG GUSTAW_SECURITY_SCANNER_COMMIT=unknown
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -28,7 +27,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # Python in a venv.
 # ca-certificates from the live archive first: apt needs it for the HTTPS snapshot. A failed snapshot stops the build.
 # /usr/bin/pebble of the base image is not used: the removal removes its findings.
-RUN apt-get update -q \
+# The snapshot server can fail to deliver an index file: apt retries each download.
+RUN printf 'Acquire::Retries "10";\nAcquire::http::Timeout "120";\nAcquire::https::Timeout "120";\n' > /etc/apt/apt.conf.d/80-retries \
+    && apt-get update -q \
     && apt-get install -y -q --no-install-recommends ca-certificates \
     && apt-get update -q --snapshot "$APT_SNAPSHOT" --error-on=any \
     && apt-get upgrade -y -q \
@@ -44,6 +45,8 @@ RUN pip install -r requirements.txt \
     && python -m pip uninstall -y -q pip
 
 # compose.yaml sets the user of the container and its HOME, a tmpfs.
+# Declared here, not at the top: each RUN after an ARG depends on its value, and a new commit would rebuild each layer.
+ARG GUSTAW_SECURITY_SCANNER_COMMIT=unknown
 ENV GUSTAW_SECURITY_SCANNER_COMMIT=${GUSTAW_SECURITY_SCANNER_COMMIT}
 ENTRYPOINT ["python", "-m", "gustaw_security_scanner"]
 CMD ["serve"]
