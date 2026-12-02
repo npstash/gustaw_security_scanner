@@ -33,7 +33,7 @@ def update(tid: str, ref: str, rebuilt: str = "", rebuilt_fixes: frozenset[tuple
 def test_candidates_follow_the_impact_rules() -> None:
     caddy_compose = (ComposeRef("caddy", "caddy", "/home/u/containers/caddy", ("/home/u/containers/caddy/compose.yaml",)),)
     targets = [HOST, image("ollama", "ollama/ollama"), image("mm", "mattermost/x:11.7.15"),
-               image("caddy", "caddy:2.11.9-alpine", compose=caddy_compose), image("noip", "ghcr.io/n/noip:3.3.0"),
+               image("caddy", "caddy:2.11.9-alpine", compose=caddy_compose), image("ddns", "ghcr.io/n/ddns:3.3.0"),
                image("broker", "gustaw_agent_broker:latest", digest=""), image("scanner", "gustaw_security_scanner:latest", digest=""),
                image("aio1", "ghcr.io/nextcloud-releases/aio-apache:latest"),
                image("aio2", "ghcr.io/nextcloud-releases/aio-redis:latest")]
@@ -42,7 +42,7 @@ def test_candidates_follow_the_impact_rules() -> None:
                 f("host", "containerd.io", "LOW"), f("host", "requests", "HIGH", package_type="python-pkg"),
                 f("host", "zlib", "LOW", fixed=""),
                 f("ollama", "glibc", "HIGH"), f("mm", "x", "LOW"), f("caddy", "musl", "HIGH", package_type="alpine"),
-                f("noip", "ssl", "CRITICAL", package_type="debian"),
+                f("ddns", "ssl", "CRITICAL", package_type="debian"),
                 f("broker", "libc", "CRITICAL"), f("broker", "cryptography", "HIGH", package_type="python-pkg"),
                 f("scanner", "libc", "HIGH"),
                 f("aio1", "a", "HIGH"), f("aio2", "b", "LOW")]
@@ -52,7 +52,7 @@ def test_candidates_follow_the_impact_rules() -> None:
         "mm": update("mm", "mattermost/x:11.7.15", other="11.11.4"),
         "caddy": update("caddy", "caddy:2.11.9-alpine", patch="2.11.10-alpine",
                         patch_fixes=frozenset({("musl", "CVE-musl-HIGH")})),
-        "noip": update("noip", "ghcr.io/n/noip:3.3.0"),
+        "ddns": update("ddns", "ghcr.io/n/ddns:3.3.0"),
         # Only aio1 has a newer image in the registry that fixes its finding.
         "aio1": update("aio1", "ghcr.io/nextcloud-releases/aio-apache:latest", rebuilt="sha256:" + "3" * 64,
                        rebuilt_fixes=frozenset({("a", "CVE-a-HIGH")})),
@@ -76,7 +76,7 @@ def test_candidates_follow_the_impact_rules() -> None:
     upgrade = by_target[("mm", FixKind.MANUAL)]
     assert upgrade.steps[0].startswith("This is a minor upgrade (11.7 → 11.11). Read the release notes of ")
     assert "11.11.4" in upgrade.steps[1]
-    assert by_target[("noip", FixKind.WAITING)].risk is Risk.CRITICAL
+    assert by_target[("ddns", FixKind.WAITING)].risk is Risk.CRITICAL
     snapshot = [c for c in cands if c.key.startswith("manual:broker:snapshot:")][0]
     assert snapshot.impact is Impact.HIGH and snapshot.default_summary.startswith("Raise the apt snapshot of ")
     assert "`projects/gustaw/gustaw_agent_broker/Dockerfile`: set `ARG APT_SNAPSHOT=`" in snapshot.steps[0]

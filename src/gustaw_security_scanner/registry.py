@@ -30,7 +30,7 @@ class RegistryError(RuntimeError):
 @dataclass(frozen=True)
 class ImageName:
     registry: str  # e.g. docker.io, ghcr.io
-    repository: str  # e.g. library/postgres, noipcom/noip-duc
+    repository: str  # e.g. library/postgres, qdm12/ddns-updater
     tag: str
     name: str  # the reference without tag and digest, as the containers use it, e.g. postgres
 
@@ -42,7 +42,7 @@ class ImageName:
 
 
 def parse_reference(reference: str) -> ImageName:
-    """The parts of an image reference, e.g. postgres:18.7-alpine or ghcr.io/noipcom/noip-duc:3.3.0."""
+    """The parts of an image reference, e.g. postgres:18.7-alpine or ghcr.io/qdm12/ddns-updater:v2.10.0."""
     ref = reference.split("@", 1)[0]
     last = ref.rsplit("/", 1)[-1]
     tag = "latest"

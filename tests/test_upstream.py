@@ -30,8 +30,8 @@ PATCH = "sha256:" + "3" * 64
 def test_parse_reference() -> None:
     hub = parse_reference("postgres:18.7-alpine")
     assert (hub.registry, hub.repository, hub.tag, hub.name) == ("docker.io", "library/postgres", "18.7-alpine", "postgres")
-    ghcr = parse_reference("ghcr.io/noipcom/noip-duc:3.3.0")
-    assert (ghcr.registry, ghcr.repository, ghcr.tag) == ("ghcr.io", "noipcom/noip-duc", "3.3.0")
+    ghcr = parse_reference("ghcr.io/qdm12/ddns-updater:v2.10.0")
+    assert (ghcr.registry, ghcr.repository, ghcr.tag) == ("ghcr.io", "qdm12/ddns-updater", "v2.10.0")
     assert parse_reference("ollama/ollama").tag == "latest"
     assert parse_reference("ollama/ollama").with_digest(LOCAL) == f"ollama/ollama@{LOCAL}"
 
