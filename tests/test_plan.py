@@ -77,14 +77,15 @@ def test_candidates_follow_the_impact_rules() -> None:
     assert upgrade.steps[0].startswith("This is a minor upgrade (11.7 → 11.11). Read the release notes of ")
     assert "11.11.4" in upgrade.steps[1]
     assert by_target[("ddns", FixKind.WAITING)].risk is Risk.CRITICAL
-    snapshot = [c for c in cands if c.key.startswith("manual:broker:snapshot:")][0]
-    assert snapshot.impact is Impact.HIGH and snapshot.default_summary.startswith("Raise the apt snapshot of ")
-    assert "`projects/gustaw/gustaw_agent_broker/Dockerfile`: set `ARG APT_SNAPSHOT=`" in snapshot.steps[0]
-    assert "--pull" not in " ".join(snapshot.steps)
+    rebuild = [c for c in cands if c.key.startswith("manual:broker:rebuild:")][0]
+    assert rebuild.impact is Impact.HIGH and rebuild.default_summary.startswith("Build ")
+    assert rebuild.steps[0].startswith("Deploy the image again: its build pulls the base image")
+    assert "`projects/gustaw/gustaw_agent_broker/Dockerfile` names the base image by tag" in rebuild.steps[0]
+    assert "deploy.sh" in rebuild.steps[1] and "APT_SNAPSHOT" not in " ".join(rebuild.steps)
     libraries = by_target[("broker", FixKind.MANUAL)]
     assert "`cryptography` 1 → 2" in " ".join(libraries.steps) and "projects/gustaw/gustaw_agent_broker" in " ".join(
         libraries.steps)
-    assert any(c.key.startswith("manual:scanner:snapshot:") for c in cands)
+    assert any(c.key.startswith("manual:scanner:rebuild:") for c in cands)
     aio = by_target[("aio1", FixKind.MANUAL)]                  # the Nextcloud AIO update is manual
     assert aio.target_ids == ("aio1",) and aio.key.startswith("manual:aio_update:") and aio.impact is Impact.HIGH
     assert "`nextcloud-aio-mastercontainer`" in aio.steps[0] and "Start and update containers" in aio.steps[1]
@@ -248,12 +249,12 @@ def test_a_mixed_image_gets_one_fix_for_each_group() -> None:
                 f("scanner", "libc", "HIGH")]
     cands = build([SCANNER], findings, settings(), {})
     parts = [c.key.split(":")[2] for c in cands]
-    assert parts == ["snapshot", "libraries-go", "libraries-node-pkg", "libraries"]  # groups go, node-pkg, python
+    assert parts == ["rebuild", "libraries-go", "libraries-node-pkg", "libraries"]  # groups go, node-pkg, python
     by_part = {c.key.split(":")[2]: c for c in cands}
     assert by_part["libraries"].finding_keys == ("scanner|requests|CVE-requests",)
     assert by_part["libraries-go"].finding_keys == ("scanner|golang.org/x/net|CVE-golang.org/x/net",)
     assert "`lodash`" in by_part["libraries-node-pkg"].steps[0] and "`lodash`" not in by_part["libraries"].steps[0]
-    assert "ARG APT_SNAPSHOT=" in by_part["snapshot"].steps[0]               # the snapshot step stays
+    assert by_part["rebuild"].steps[0].startswith("Deploy the image again")  # the rebuild step stays
     # The key of a group depends only on its own findings: the next run gives the same keys.
     again = build([SCANNER], findings + [lib("scanner", "lodash", "node-pkg", fixed="3")], settings(), {})
     assert {c.key for c in again if ":libraries:" in c.key or ":libraries-go:" in c.key} == {

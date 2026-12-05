@@ -131,8 +131,8 @@ the commands (see "Docker and the host").
 | `waiting` | No command, no message. The registry has no image that fixes the findings yet. The summary counts it |
 
 - A dry fix runs no command (see "Dry run").
-- A local image pins its base image with a digest and its OS packages with an apt snapshot in its `Dockerfile`. For
-  fixed OS packages, its fix is manual: set `APT_SNAPSHOT` to the time of the scan, commit, and deploy.
+- A local image names its base image by tag. Its build pulls the tag and upgrades the OS packages from the live
+  Ubuntu archive. For fixed OS packages, its fix is manual: deploy the image again. The code does not change.
   `deployment.local_images.<image>.dockerfile` gives the path of the `Dockerfile` in the project.
 - The libraries of a local image get one manual fix for each group of their Trivy type (`Type` of the result):
   - Python packages (`python-pkg`, `pip`, `pipenv`, `poetry`, `uv`): raise the pins in `requirements.txt` or
@@ -216,17 +216,18 @@ vendored. It finds the package by `PkgIdentifier.UID`, else by `PkgID`, else by 
 ## Base image
 
 A library finding of a local image is in the base image if its Trivy `Layer.DiffID` is the first entry of
-`Metadata.DiffIDs`. The `Dockerfile` of a local project gives the base image as `ARG BASE_IMAGE=<name>:<tag>@<digest>`,
-and the label `gustaw.base.image` records it (from `list-images` of hostops).
+`Metadata.DiffIDs`. The `Dockerfile` of a local project gives the base image as `ARG BASE_IMAGE=<name>:<tag>`. The
+build gives the digest of the pulled tag, and the label `gustaw.base.image` records `<name>:<tag>@<digest>` (from
+`list-images` of hostops).
 
 For a local image with findings in its base image, the service asks the registry for the digest of `<name>:<tag>`.
 Each base reference gets one request in a run. The steps of the fix:
 
 | Registry result | Steps |
 | --- | --- |
-| Another digest | Set `BASE_IMAGE` to the new digest (not scanned), or remove the files |
-| The same digest | No newer base image yet: remove the files, or raise `BASE_IMAGE` later |
-| No label, or a registry error | Remove the files, or raise the digest of `FROM` later. A registry error is a warning in the log |
+| Another digest | Deploy the image again: the build pulls the new digest (not scanned). Or remove the files |
+| The same digest | No newer base image yet: remove the files, or deploy again when the publisher ships a fix |
+| No label, or a registry error | Remove the files, or deploy again when the publisher ships a fix. A registry error is a warning in the log |
 
 ## Plan
 

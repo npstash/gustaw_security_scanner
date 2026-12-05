@@ -147,3 +147,6 @@
 - 20261129-25 Nestor 55a24540328a Each name of the project is gustaw_security_scanner: the Python package, the image, the container, the Compose project and service, the deploy folder, the code folder /opt/gustaw_security_scanner, HOME /home/gustaw_security_scanner and the app folder gustaw_security_scanner of each XDG folder
 - 20261129-26 Nestor 55a24540328a Each environment variable of the service starts with GUSTAW_SECURITY_SCANNER_; the client ID of the service at the Agent Broker is gustaw_security_scanner
 - 20261129-27 Nestor 55a24540328a update.sh removes no image by default; with --purge it removes each image gustaw_security_scanner:<commit> of an earlier build, keeps latest and the current commit, and keeps an image that a container uses, with a warning
+- 20261205-01 Nestor 83829848a151 A local image names its base image by tag and upgrades its OS packages at each build; the fix of an OS package of a local image is a new deployment; this changes 20261129-16
+- 20261205-02 Nestor 83829848a151 The fix of a base image file with a newer registry digest is a new deployment of the image, not a change of BASE_IMAGE
+- 20261205-03 Nestor 83829848a151 update.sh keeps the image of the last build as gustaw_security_scanner:previous for a rollback; --purge does not remove it

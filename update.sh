@@ -2,8 +2,9 @@
 # Update the security scanner on the host. Run it in the clone of the project.
 #   update.sh [--override FILE]    pull the current branch, build the image from the committed code, run prepare.sh, start the container
 #   update.sh --no-up ...          do all steps except "docker compose up -d"
-#   update.sh --pull ...           build with the newest base image of the tag; no effect for a base image with a digest
+#   update.sh --pull ...           accepted for older callers: each build pulls the base image
 #   update.sh --purge ...          after the build, remove each image <service>:<commit> of an earlier build
+#                                  (<service>:latest, <service>:previous and the current commit stay)
 #   update.sh --dry-run ...        print the steps; run no git command and no Docker command that changes something
 # The script does not switch the branch. It never prints a secret. It stops at the first error with a non-zero exit code.
 set -euo pipefail
@@ -13,13 +14,13 @@ BROKER="gustaw_agent_broker"
 BROKER_CLIENT="components/client"
 
 main() {
-    local dry=0 up=1 pull=0 purge=0 project step=0
+    local dry=0 up=1 purge=0 project step=0
     local -a prepare_args=()
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --dry-run) dry=1; prepare_args+=("--dry-run"); shift ;;
             --no-up) up=0; shift ;;
-            --pull) pull=1; shift ;;
+            --pull) shift ;;
             --purge) purge=1; shift ;;
             --override) [[ $# -ge 2 ]] || { echo "update: --override needs a file" >&2; return 2; }
                 prepare_args+=("--override" "$(realpath "$2")"); shift 2 ;;
@@ -43,7 +44,7 @@ main() {
             return 0
         fi
         while IFS= read -r tag; do
-            [[ "$tag" == "latest" || "$tag" == "$current" || "$tag" == "<none>" ]] && continue
+            [[ "$tag" == "latest" || "$tag" == "previous" || "$tag" == "$current" || "$tag" == "<none>" ]] && continue
             docker image rm "$SERVICE:$tag" \
                 || printf 'update: warning: a container uses %s:%s: it stays\n' "$SERVICE" "$tag" >&2
         done < <(docker image ls "$SERVICE" --format '{{.Tag}}')
@@ -85,11 +86,25 @@ main() {
         # One fixed time for all files: Docker then reuses the layers of files that did not change.
         find "$context" -exec touch -h -d @0 {} +
     fi
-    local -a build_args=()
-    [[ $pull -eq 0 ]] || build_args+=("--pull")
-    if [[ $pull -eq 1 ]] && git_ show HEAD:Dockerfile | grep -qE '^(FROM[[:space:]]+|ARG[[:space:]]+BASE_IMAGE=)[^[:space:]]+@sha256:'; then
-        printf 'update: warning: the Dockerfile pins the base image with a digest: --pull has no effect\n' >&2
+    # The base image floats: pull its tag, then build from the digest of the pulled image.
+    # The label gustaw.base.image of the image thus records the digest. BUILD_TIME runs each step again.
+    local base_tag base_ref
+    base_tag="$(git_ show "HEAD:Dockerfile" | sed -n 's/^ARG[[:space:]]\{1,\}BASE_IMAGE=//p' | head -n 1)"
+    [[ -n "$base_tag" && "$base_tag" != *@* ]] || fail "ARG BASE_IMAGE of Dockerfile must name the base image by tag"
+    note "pull the base image $base_tag"
+    act docker pull -q "$base_tag"
+    if [[ $dry -eq 1 ]]; then
+        base_ref="$base_tag@sha256:<digest>"
+    else
+        base_ref="$base_tag@$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$base_tag" \
+            | sed -n "s|^${base_tag%:*}@||p" | head -n 1)"
+        [[ "$base_ref" == *@sha256:* ]] || fail "the digest of $base_tag is unknown"
     fi
+    # The image of the last build stays as $SERVICE:previous for a rollback.
+    if docker image inspect "$SERVICE:latest" >/dev/null 2>&1; then
+        act docker tag "$SERVICE:latest" "$SERVICE:previous"
+    fi
+    local -a build_args=(--build-arg "BASE_IMAGE=$base_ref" --build-arg "BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)")
     act docker build "${build_args[@]}" -t "$SERVICE:$commit" -t "$SERVICE:latest" \
         --build-arg "GUSTAW_SECURITY_SCANNER_COMMIT=$commit" \
         -f "$context/opt/gustaw_security_scanner/Dockerfile" "$context"

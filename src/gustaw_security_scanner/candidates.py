@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import datetime, timezone
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
@@ -15,7 +14,7 @@ from .models import Candidate, Finding, FixKind, Impact, Risk, Target, TargetKin
 from .registry import RegistryError, parse_reference
 from .steps import (PYTHON_PACKAGE_TYPES, SEED_PACKAGES, aio_steps, base_image_steps, build_file_steps,
                     go_binary_steps, host_library_steps, host_library_summary, kernel_steps, library_summary,
-                    library_tail, python_library_steps, snapshot_steps, tag_steps, vendored_steps)
+                    library_tail, python_library_steps, rebuild_steps, tag_steps, vendored_steps)
 from .upstream import BaseImageCheck, ImageUpdate
 
 APT_PACKAGE_TYPES = frozenset({"ubuntu", "debian"})
@@ -245,11 +244,6 @@ def covers(package: str, chosen: set[str]) -> bool:
     return match is not None and kernel_meta(match.group(2) or "generic")[0] in chosen
 
 
-def apt_snapshot_now() -> str:
-    """The apt snapshot of now, e.g. 20261124T101500Z: it has each fix that the scan knows."""
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-
-
 def _repository(image_ref: str) -> str:
     try:
         return parse_reference(image_ref).name.rsplit("/", 1)[-1]
@@ -259,24 +253,23 @@ def _repository(image_ref: str) -> str:
 
 def _local_candidates(target: Target, fixable: list[Finding], settings: Settings,
                       base: BaseImageCheck | None = None) -> list[Candidate]:
-    """A local build. Its Dockerfile pins the OS packages to an apt snapshot, and the project pins the libraries:
-    each fix is a change of the code."""
+    """A local build. Its build upgrades the OS packages: a fix of an OS package is a new build. The project pins the
+    libraries: a fix of a library is a change of the code."""
     local = settings.deployment.local_images.get(_repository(target.image_ref))
     result: list[Candidate] = []
     os_findings = [f for f in fixable if f.os_layer]
     lib_findings = [f for f in fixable if not f.os_layer]
     if os_findings:
-        snapshot = apt_snapshot_now()
         result.append(Candidate(
-            key=f"manual:{target.id}:snapshot:{_hash(f'{f.package}={f.fixed}' for f in os_findings)}",
+            key=f"manual:{target.id}:rebuild:{_hash(f'{f.package}={f.fixed}' for f in os_findings)}",
             kind=FixKind.MANUAL, target_ids=(target.id,), packages=(),
             finding_keys=tuple(finding_key(f) for f in os_findings),
             risk=max_risk(*(f.risk for f in os_findings)), impact=Impact.HIGH,
-            reason="The Dockerfile pins the OS packages to an apt snapshot: a newer snapshot is a change of the code."
+            reason="The build of the image upgrades the OS packages from the Ubuntu archive: a new build fixes them."
             if local is not None else "The image is not in deployment.local_images of the configuration.",
-            default_summary=f"Raise the apt snapshot of {target.image_ref} to {snapshot}",
-            steps=snapshot_steps(target, local, settings.deployment, snapshot) if local is not None else (),
-            facts=("the Ubuntu archive has the fixed OS packages; a newer apt snapshot installs them",),
+            default_summary=f"Build {target.image_ref} again: the build installs the fixed OS packages",
+            steps=rebuild_steps(target, local, settings.deployment) if local is not None else (),
+            facts=("the Ubuntu archive has the fixed OS packages; a new build of the image installs them",),
         ))
     groups: dict[str, list[Finding]] = {}
     for finding in lib_findings:

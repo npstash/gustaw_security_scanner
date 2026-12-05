@@ -225,19 +225,18 @@ def base_image_steps(findings: list[Finding], local: LocalImage, base: BaseImage
     if base is not None and base.image is not None and base.newer:
         new_ref = f"{base.image.with_tag(base.image.tag)}@{base.current}"
         return (first,
-                f"Option 1: set `FROM`/`BASE_IMAGE` to `{new_ref}`. Not checked: the new image may still contain "
-                f"the finding.",
+                f"Option 1: deploy the image again: its build pulls `{new_ref}`. Not checked: the new image may "
+                f"still contain the finding.",
                 f"Option 2: if the service does not use these files, {remove}.")
     if base is not None and base.image is not None and not base.error:
         tag = base.image.with_tag(base.image.tag)
         return (first,
-                f"The registry has no newer base image yet: `{tag}` still has the digest of `BASE_IMAGE`.",
+                f"The registry has no newer base image yet: `{tag}` still has the digest of the image.",
                 f"Option 1: if the service does not use these files, {remove}.",
-                f"Option 2: raise `BASE_IMAGE` later: when the publisher ships a fix, set it to the new digest of "
-                f"`{tag}`.")
+                f"Option 2: deploy the image again when the publisher ships a fix of `{tag}`.")
     return (first,
             f"Option 1: if the service does not use these files, {remove}.",
-            "Option 2: raise the digest of `FROM` when the publisher ships a fix.")
+            "Option 2: deploy the image again when the publisher ships a fix of the base image.")
 
 
 def _join(items: list[str]) -> str:
@@ -282,13 +281,11 @@ def library_summary(image: str, prefix: str, own: list[Finding], base: list[Find
     return _parts(parts, f"in the {image} image")[:200]
 
 
-def snapshot_steps(target: Target, local: LocalImage, d: DeploymentSettings, snapshot: str) -> tuple[str, ...]:
-    """Raise the apt snapshot of a local image: its build then installs the fixed OS packages."""
-    dockerfile = f"{local.project_folder}/{local.dockerfile}"
+def rebuild_steps(target: Target, local: LocalImage, d: DeploymentSettings) -> tuple[str, ...]:
+    """Build a local image again: its build upgrades the OS packages from the live Ubuntu archive."""
     return (
-        f"In the workspace, in `{dockerfile}`: set `ARG APT_SNAPSHOT=` to `{snapshot}`.",
-        f"Commit and push only this file: `git -C {local.project_folder} commit -m \"Raise the apt snapshot to "
-        f"{snapshot}\" -- {local.dockerfile} && git -C {local.project_folder} push`",
+        f"Deploy the image again: its build pulls the base image and upgrades the OS packages. No change of the "
+        f"code: `{local.project_folder}/{local.dockerfile}` names the base image by tag.",
         _deploy(d, local.deploy_folder),
         _check(target),
     )

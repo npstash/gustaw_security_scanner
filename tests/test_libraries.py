@@ -166,11 +166,11 @@ def test_a_go_file_of_the_base_image_with_the_same_digest() -> None:
     assert fix.steps[0] == (f"The files `/usr/bin/pebble` come from the base image: the `FROM` of `{dockerfile}`. "
                             "The fixed versions: `stdlib` v1.27.3 → 1.27.4. The module `stdlib` is the Go version "
                             "that built the binary.")
-    assert fix.steps[1] == ("The registry has no newer base image yet: `ubuntu:26.04` still has the digest of "
-                            "`BASE_IMAGE`.")
+    assert fix.steps[1] == ("The registry has no newer base image yet: `ubuntu:26.04` still has the digest of the "
+                            "image.")
     assert fix.steps[2] == (f"Option 1: if the service does not use these files, remove them in `{dockerfile}`, e.g. "
                             "`RUN rm -f /usr/bin/pebble`.")
-    assert fix.steps[3].startswith("Option 2: raise `BASE_IMAGE` later: when the publisher ships a fix")
+    assert fix.steps[3] == "Option 2: deploy the image again when the publisher ships a fix of `ubuntu:26.04`."
     assert fix.steps[4] == "Run `./run.sh test` in `projects/gustaw/gustaw_claude_server`."
     assert fix.steps[5] == "Commit and push `projects/gustaw/gustaw_claude_server`."
     assert "COPY --from" not in " ".join(fix.steps)
@@ -183,8 +183,8 @@ def test_a_newer_base_digest_is_the_first_option() -> None:
     check = BaseImageChecker(FakeRegistry(NEWER)).check(BASE)
     assert check.newer and check.current == NEWER
     fix = by_part(CLAUDE, [pebble(CLAUDE)], check)["libraries-go"]
-    assert fix.steps[1] == (f"Option 1: set `FROM`/`BASE_IMAGE` to `ubuntu:26.04@{NEWER}`. Not checked: the new image "
-                            "may still contain the finding.")
+    assert fix.steps[1] == (f"Option 1: deploy the image again: its build pulls `ubuntu:26.04@{NEWER}`. Not checked: "
+                            "the new image may still contain the finding.")
     assert fix.steps[2].startswith("Option 2: if the service does not use these files, remove them in ")
     assert "newer digest of the base image ubuntu:26.04; it is not scanned" in fix.facts[1]
 
@@ -207,7 +207,7 @@ def test_a_missing_label_or_a_registry_error_gives_the_steps_without_the_registr
     failed = by_part(CLAUDE, [pebble(CLAUDE)], BaseImageChecker(registry).check(BASE))["libraries-go"]
     for fix in (plain, failed):
         assert fix.steps[1].startswith("Option 1: if the service does not use these files, remove them")
-        assert fix.steps[2] == "Option 2: raise the digest of `FROM` when the publisher ships a fix."
+        assert fix.steps[2] == "Option 2: deploy the image again when the publisher ships a fix of the base image."
         assert fix.steps[3].startswith("Run `./run.sh test` in ")
     assert plain.key == failed.key   # the key depends only on the findings
     assert plain.facts == ("file of the base image: stdlib",)
