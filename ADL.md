@@ -153,3 +153,4 @@
 - 20261211-01 Nestor 963821b96027 The service has one credential store and one preload of maya-auth; the preload reads each configured secret by vault, system and key; a missing secret stops the start; the vault lookup and the secrets proxy are removed
 - 20261211-02 Nestor 963821b96027 A tag gustaw_security_scanner-vX.Y.Z runs the tests, builds the image from the repository files only, pushes ghcr.io/npstash/gustaw_security_scanner:X.Y.Z and :latest, and publishes a release with the deploy bundle and SHA256SUMS; this replaces update.sh and the lookups of other repositories
 - 20261211-03 Nestor 963821b96027 The client of the Agent Broker and the client of hostops are release wheels pinned by URL; the own hostops client is removed
+- 20261212-01 Nestor 565bbb013cff The service uses maya-auth 0.0.5 and needs a credential daemon with its socket protocol: the result of secrets.get is {url, authority_info, secrets}

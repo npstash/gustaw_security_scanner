@@ -1,6 +1,6 @@
 # Pinned runtime dependencies. The wheels of maya-auth, of the client of the Agent Broker and of the client of hostops
 # come from their GitHub releases.
-maya-auth @ https://github.com/npstash/maya-auth/releases/download/maya-auth-v0.0.4/maya_auth-0.0.4-py3-none-any.whl
+maya-auth @ https://github.com/npstash/maya-auth/releases/download/maya-auth-v0.0.5/maya_auth-0.0.5-py3-none-any.whl
 gustaw-agent-broker-client @ https://github.com/npstash/gustaw_agent_broker/releases/download/gustaw-agent-broker-client-v0.0.1/gustaw_agent_broker_client-0.0.1-py3-none-any.whl
 gustaw-hostops-client @ https://github.com/npstash/gustaw_hostops/releases/download/gustaw-hostops-client-v0.0.1/gustaw_hostops_client-0.0.1-py3-none-any.whl
 PyYAML==6.0.3
