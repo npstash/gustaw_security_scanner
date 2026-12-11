@@ -1,7 +1,7 @@
 """Scan the targets with Trivy in a separate container, and read its JSON output.
 
 The Trivy container runs as the user of this service, with a read-only rootfs and no Docker socket. hostops starts
-it with run-container. The root file system of the host is mounted read-only at /host, without the
+it with containers.run. The root file system of the host is mounted read-only at /host, without the
 mounts below it; the paths in trivy.hidden_paths are covered with empty tmpfs mounts. A local image is mounted as a
 tar file (mount source image:<id>). The Trivy cache is the host folder Folders.trivy_cache: the scanner container
 does not mount it.

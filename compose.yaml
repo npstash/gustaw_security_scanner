@@ -1,16 +1,17 @@
 # Docker Compose of the security scanner. Portable: this file holds no host value.
 # prepare.sh copies this file into the deploy folder ${HOME}/containers/gustaw_security_scanner/ and writes .env beside it.
-# update.sh builds the image gustaw_security_scanner:latest. The process runs as HOST_UID:HOST_GID of .env: the service user
-# of the host (SERVICE_USER of config/service.env beside the override file), else the user of prepare.sh.
+# The release gustaw_security_scanner-vX.Y.Z replaces <version> with its version. The process runs as HOST_UID:HOST_GID
+# of .env: the service user of the host (SERVICE_USER of config/service.env beside the override file), else the user
+# of prepare.sh.
 # The rootfs is read-only. HOME and /tmp are tmpfs; the folders below HOME are host folders.
 # Docker and the host: only the host operation service hostops. The container has no Docker socket.
-# The host mounts /run/gustaw with compose.override.yaml: the sockets of hostops and vaultkeeper.
-# A host also adds a vault, and the network of Mattermost, with compose.override.yaml.
+# The host mounts /run/gustaw read-only with compose.override.yaml: the sockets of hostops and of the credential daemon.
+# A host also adds the network of Mattermost with compose.override.yaml.
 name: gustaw_security_scanner
 
 services:
   gustaw_security_scanner:
-    image: gustaw_security_scanner:latest
+    image: ghcr.io/npstash/gustaw_security_scanner:<version>
     container_name: gustaw_security_scanner
     restart: unless-stopped
     init: true

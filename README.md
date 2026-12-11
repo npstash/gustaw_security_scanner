@@ -218,7 +218,7 @@ vendored. It finds the package by `PkgIdentifier.UID`, else by `PkgID`, else by 
 A library finding of a local image is in the base image if its Trivy `Layer.DiffID` is the first entry of
 `Metadata.DiffIDs`. The `Dockerfile` of a local project gives the base image as `ARG BASE_IMAGE=<name>:<tag>`. The
 build gives the digest of the pulled tag, and the label `gustaw.base.image` records `<name>:<tag>@<digest>` (from
-`list-images` of hostops).
+`images.list` of hostops).
 
 For a local image with findings in its base image, the service asks the registry for the digest of `<name>:<tag>`.
 Each base reference gets one request in a run. The steps of the fix:
@@ -256,40 +256,40 @@ this certificate. The deployment project gives the file.
 - The agent does not write the summary of a library fix of a local image or of the host: the request gives it.
 - `results/<run>/plan-request-<batch>.txt` and `plan-reply-<batch>-<attempt>.txt` keep the requests and the replies,
   for an audit. A batch has one retry.
-- The client library of the Agent Broker is a dependency: `update.sh` copies it from the clone of
-  `gustaw_agent_broker` into the image. The login of the broker comes from the vault.
+- The client library of the Agent Broker is the release wheel `gustaw-agent-broker-client`, pinned by URL in
+  `requirements.txt`. The login of the broker comes from the credential store. See "Secrets".
 
 ## Docker and the host
 
-The service reaches Docker and the host only through the host operation service `hostops` of the host (project
-`gustaw_vaultkeeper`). `docker.hostops` gives its socket, default `/run/gustaw/hostops.sock`. The image has no Docker
+The service reaches Docker and the host only through the host operation service `hostops` of the host. The client
+of `hostops` is the release wheel `gustaw-hostops-client`, pinned by URL in `requirements.txt`. `docker.hostops` gives its socket, default `/run/gustaw/hostops.sock`. The image has no Docker
 CLI. The container has no Docker socket and no privileged container. `hostops` writes an audit line for each
 request.
 
 | Use | hostops operation |
 | --- | --- |
-| Inventory | `list-containers`, `list-images` |
-| Trivy | `run-container` |
-| Exposure | `read-container-file` |
-| `apt_upgrade` | `upgrade-packages`; for a kernel fix also `autoremove-packages` |
-| `remove_old_kernels` | `autoremove-packages` |
-| `pull_recreate` | `update-compose-services` |
+| Inventory | `containers.list`, `images.list` |
+| Trivy | `containers.run` |
+| Exposure | `containers.read_file` |
+| `apt_upgrade` | `packages.upgrade`; for a kernel fix also `packages.autoremove` |
+| `remove_old_kernels` | `packages.autoremove` |
+| `pull_recreate` | `compose.update_services` |
 
 [hostops-grants.yaml](hostops-grants.yaml) has the grants that do not depend on the host. The deployment project
-grants `read-container-file` of the Caddyfile in `hostops-grants.override.yaml`. `prepare.sh` stops if the process
+grants `containers.read_file` of the Caddyfile in `hostops-grants.override.yaml`. `prepare.sh` stops if the process
 user cannot write to `/run/gustaw/hostops.sock`.
 
 Properties of `hostops`:
 
 - The list of the containers gives the reference of a container only while the reference names the image of the
   container. Else the inventory takes the first tag of the image, else its digest reference, else its ID.
-- `update-compose-services` runs `docker compose up --detach` without `--no-deps`.
-- `upgrade-packages` and `autoremove-packages` use the apt options of `hostops`. They set no lock timeout of `dpkg`
+- `compose.update_services` runs `docker compose pull`, then `docker compose up --detach --no-deps`.
+- `packages.upgrade` and `packages.autoremove` use the apt options of `hostops`. They set no lock timeout of `dpkg`
   and no `NEEDRESTART_MODE`. A fix can fail while another apt process holds the lock.
-- A Trivy container has the limits of `run-container`: memory, CPUs, processes and 3600 s.
-- Known limit: the current `hostops` refuses each mount source that contains the Docker socket or `/run/gustaw`
-  (DESIGN 6.1.3 of `gustaw_vaultkeeper`). The source `/` contains them. Thus the host scan fails with `not-granted`,
-  and the summary names the host as a failed target. The image scans and the fixes are not affected.
+- A Trivy container has the limits of `containers.run`: memory, CPUs, processes and 3600 s.
+- Known limit: `hostops` refuses the mount source `/` if `/run` is not a separate mount of the host. Then the host
+  scan fails with "not granted", and the summary names the host as a failed target. The image scans and the fixes
+  are not affected.
 
 ## Trivy
 
@@ -300,9 +300,9 @@ Properties of `hostops`:
   drives, or the data of the containers.
 - An image with a registry digest: Trivy reads it from the registry by its digest.
 - A local image: Trivy reads it as a tar file at `/images/<target>.tar`. The mount source `image:<id>` of
-  `run-container` gives the file. The service writes no image tar file.
+  `containers.run` gives the file. The service writes no image tar file.
 - The Trivy cache is the host folder `${HOST_CACHE_HOME}/gustaw_security_scanner-trivy`. The scanner container does
-  not mount it: `run-container` refuses a mount source that a container can write. `prepare.sh` makes it as the
+  not mount it: `containers.run` refuses a mount source that a container can write. `prepare.sh` makes it as the
   process user. `GUSTAW_SECURITY_SCANNER_TRIVY_CACHE_DIR` of `compose.yaml` gives its host path to the service.
 - Pin `trivy.image` with its digest. Before a change of the version, check the signature:
 
@@ -317,7 +317,7 @@ Properties of `hostops`:
 ## Security
 
 - The container has no Docker socket. The grants of `hostops` limit what the service can do on the host. The grant
-  of `run-container` can run any code of the Trivy image with its mounts: the root file system of the host
+  of `containers.run` can run any code of the Trivy image with its mounts: the root file system of the host
   (read-only) and the Trivy cache.
 - The container has a read-only rootfs and `no-new-privileges`.
 - The agent produces data, not commands. The service checks each value against the candidates.
@@ -326,30 +326,46 @@ Properties of `hostops`:
 - The approval listener has no port on the host. It is in the Docker network of Mattermost. It accepts a click only
   with the token of the action and from a user of `approvers`. Mattermost does not show the token to the users.
 - The service posts as the bot of `mattermost.token_secret`, through the REST API. It reads the access token from
-  vaultkeeper or the vault (`credentials`). It never writes the token into a log or a message. Without the token,
+  the credential store (`credentials`). It never writes the token into a log or a message. Without the token,
   the service does not start.
 
 ## Configuration
 
-[config/config.example.yaml](config/config.example.yaml) has each setting. The deployed copy is
-`${HOST_CONFIG_HOME}/gustaw_security_scanner/config.yaml`. The configuration of the deployment project gives the
-vault entries of the secrets.
+The configuration is `${HOST_CONFIG_HOME}/gustaw_security_scanner/config.yaml`. The deployment project of the host
+holds it. The sections of this README name the settings.
 
-- `credentials.vault` and `credentials.vaultkeeper`: the secrets come from the credential service `vaultkeeper` of
-  the host. The deployment project grants each vault entry in `vaultkeeper-grants.override.yaml`. The container has
-  no vault and no vault tool.
 - `docker.hostops`: the socket of `hostops` in the container, default `/run/gustaw/hostops.sock`. An empty value is
   an error. See "Docker and the host".
+
+## Secrets
+
+The secrets come from the credential store of maya-auth. The process has one store and one preload. At the start,
+the preload reads each secret of `credentials.secrets`. A missing secret stops the start.
+
+- `credentials.vault`: the name of the vault.
+- `credentials.socket`: the socket of the credential daemon, e.g.
+  `/run/gustaw/maya-auth-vaultkeeper-daemon.sock`. Empty or absent: no credential daemon.
+- `credentials.secrets`: for each secret its `system` and `key` in the vault, and optionally the environment
+  variable `env`. The store asks the credential daemon, then a vault folder, then the variable `env` or the file
+  of `<env>_FILE`.
+- The service needs the secrets `broker_username`, `broker_password` and the secret of `mattermost.token_secret`,
+  default `mattermost_token`.
+- The deployment project grants the vault in `maya-auth-vaultkeeper-daemon-grants.override.yaml`. The container has
+  no vault.
 
 ## Deployment
 
 - Service user: `SERVICE_USER` of `config/service.env` beside the override file of `--override`. The process then runs
   as this user, and the host folders are its XDG folders. `prepare.sh` makes them with `sudo -u`. The deploy folder
   stays in the home of the user that deploys.
-- `prepare.sh` copies `hostops-grants.yaml` of the project and each `*-grants.override.yaml` beside the override file
+- `prepare.sh` copies the grants files of the project and each `*-grants.override.yaml` beside the override file
   into the deploy folder. It replaces each `${NAME}` with its value in `.env`.
 - The host mounts `/run/gustaw` read-only at `/run/gustaw` in its `compose.override.yaml`: the sockets of `hostops`
-  and `vaultkeeper`.
+  and of the credential daemon.
+- A tag `gustaw_security_scanner-vX.Y.Z` builds the image `ghcr.io/npstash/gustaw_security_scanner:X.Y.Z` and the
+  release with the deploy bundle `gustaw_security_scanner-deploy-X.Y.Z.tar.gz` and `SHA256SUMS`. The bundle holds
+  `compose.yaml` with the image of the version, `prepare.sh` and `hostops-grants.yaml`. The tag version must equal
+  the version in `pyproject.toml`.
 
 ## Mounts
 
@@ -361,7 +377,7 @@ vault entries of the secrets.
 | `${HOST_DATA_HOME}/gustaw_security_scanner` | `.local/share/gustaw_security_scanner` below `HOME` | `state.db`, `results/` |
 | `${HOST_STATE_HOME}/gustaw_security_scanner` | `.local/state/gustaw_security_scanner` below `HOME` | `gustaw_security_scanner.log` |
 | `/etc/localtime` (read-only) | `gustaw_security_scanner:/etc/localtime` | The time zone of `schedule` |
-| `/run/gustaw` (read-only), from `compose.override.yaml` of the host | `gustaw_security_scanner:/run/gustaw` | The sockets of `vaultkeeper` and `hostops` |
+| `/run/gustaw` (read-only), from `compose.override.yaml` of the host | `gustaw_security_scanner:/run/gustaw` | The sockets of the credential daemon and `hostops` |
 
 The Trivy container mounts `${HOST_CACHE_HOME}/gustaw_security_scanner-trivy` at `/home/trivy/.cache/trivy`.
 
@@ -372,7 +388,7 @@ At the first start of this version, the service deletes the fixes of the old kin
 | Task | Command |
 | --- | --- |
 | Tests | `./run.sh test` |
-| Build and start | `update.sh` of the clone, through `deploy.sh` of the deployment project. `--purge` removes each image `gustaw_security_scanner:<commit>` of an earlier build |
+| Deploy a release | `deploy.sh` of the deployment project |
 | Check the configuration and the secret | `docker compose run --rm gustaw_security_scanner check` in the deploy folder |
 | One scan now | `docker exec -d gustaw_security_scanner python -m gustaw_security_scanner scan`; the log shows the run |
 | Log | `${HOST_STATE_HOME}/gustaw_security_scanner/gustaw_security_scanner.log` |

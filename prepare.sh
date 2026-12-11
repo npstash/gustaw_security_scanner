@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Prepare the deployment of the security scanner.
 #   prepare.sh                     make the host folders, copy compose.yaml into the deploy folder, write .env beside it
-#   prepare.sh --override FILE     also copy FILE as compose.override.yaml, and write the folders of the vault into .env
+#   prepare.sh --override FILE     also copy FILE as compose.override.yaml
 #   prepare.sh --dry-run ...       print the steps; change nothing
 # Run it as the user that deploys, not as root. The deploy folder is in the home of this user.
 # Service user: SERVICE_USER of config/service.env in the folder of FILE. The process then runs as the service user,
 # and the host folders are the XDG folders of the service user. sudo -u makes its folders and files.
 # Without a service user, the process runs as the user that deploys, with the XDG folders of this user.
-# Grants files: hostops-grants.yaml and vaultkeeper-grants.yaml of the project, and each .override.yaml of the folder
-# of FILE. The script replaces each ${NAME} with its value in .env and writes them into the deploy folder, mode 644.
+# Grants files: hostops-grants.yaml and maya-auth-vaultkeeper-daemon-grants.yaml of the project, and each
+# .override.yaml of the folder of FILE. The script replaces each ${NAME} with its value in .env and writes them into the deploy folder, mode 644.
 # Docker and the host: the scanner uses only the host operation service hostops. The container gets no Docker socket.
 # The script stops if the process user cannot write to the socket of hostops. FILE must mount /run/gustaw.
 # The script changes no host folder or file that exists. It replaces the files of the deploy folder.
@@ -18,15 +18,11 @@ SERVICE="gustaw_security_scanner"
 APP_FOLDER="gustaw_security_scanner"
 # The host folder of the Trivy cache, below HOST_CACHE_HOME. The scanner container does not mount it.
 TRIVY_CACHE_FOLDER="gustaw_security_scanner-trivy"
-# The vault of the service, and the repository of the vault tool, as in dependencies.txt.
-VAULT="vault-gustaw_security_scanner"
-MAYA="maya-agent-kit"
 # The daemons of the host that read a grants file of the deploy folder.
-DAEMONS="hostops vaultkeeper"
+DAEMONS="hostops maya-auth-vaultkeeper-daemon"
 # The socket of hostops on the host. compose.override.yaml mounts /run/gustaw at the same path.
 HOSTOPS_SOCKET="/run/gustaw/hostops.sock"
 PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LOOKUP="$PROJECT/src/gustaw_security_scanner/dependencies.py"
 
 fail() { echo "prepare: $*" >&2; exit 1; }
 
@@ -81,15 +77,9 @@ VARS="HOST_UID HOST_GID HOST_CONFIG_HOME HOST_DATA_HOME HOST_STATE_HOME HOST_CAC
 # Docker and the host: only hostops. Stop if the process user cannot use its socket: the scanner needs it.
 # This check also runs in a dry run: it changes nothing.
 [[ -S "$HOSTOPS_SOCKET" ]] || fail "the socket of hostops $HOSTOPS_SOCKET is not found. Install and start hostops \
-(project gustaw_vaultkeeper) first: the scanner has no Docker socket."
+first: the scanner has no Docker socket."
 read_owner test -w "$HOSTOPS_SOCKET" || fail "the user ${SERVICE_USER:-$(id -un)} cannot write to $HOSTOPS_SOCKET"
 echo "prepare: Docker and the host: hostops at $HOSTOPS_SOCKET"
-
-if [[ -n "$override" ]]; then
-    VAULT_DIR="$(python3 "$LOOKUP" "$VAULT" "$PROJECT")" || fail "the vault $VAULT is not found"
-    VAULT_TOOL_DIR="$(python3 "$LOOKUP" "$MAYA" "$PROJECT")/tools/auth" || fail "$MAYA is not found"
-    VARS="$VARS VAULT_DIR VAULT_TOOL_DIR"
-fi
 
 # mkdir -p changes no folder that exists. The Trivy cache belongs to the process user: Trivy runs as this user.
 as_owner mkdir -p "$HOST_CONFIG_HOME/$APP_FOLDER" "$HOST_DATA_HOME/$APP_FOLDER" "$HOST_STATE_HOME/$APP_FOLDER" \

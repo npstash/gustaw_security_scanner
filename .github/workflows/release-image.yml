@@ -1,0 +1,100 @@
+name: Release image
+
+# A tag gustaw_security_scanner-vX.Y.Z builds the image ghcr.io/npstash/gustaw_security_scanner:X.Y.Z from the files of the
+# tag, pushes it with the tags X.Y.Z and latest, and publishes a GitHub release with the deploy bundle
+# gustaw_security_scanner-deploy-X.Y.Z.tar.gz and SHA256SUMS. The tests run first. The tag version must equal the
+# version in pyproject.toml.
+
+on:
+  push:
+    tags: ['gustaw_security_scanner-v*']
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  SERVICE: gustaw_security_scanner
+  IMAGE: ghcr.io/npstash/gustaw_security_scanner
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: bash run.sh test
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag version equals the package version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if [ "$TAG" != "$SERVICE-v$version" ]; then
+            echo "The tag $TAG does not match the version $version of pyproject.toml." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Log in to the GitHub container registry
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      # The base image floats: pull its tag, then build from the digest of the pulled image.
+      # The label gustaw.base.image of the image thus records the digest.
+      - name: Build the image
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          base_tag="$(sed -n 's/^ARG[[:space:]]\{1,\}BASE_IMAGE=//p' Dockerfile | head -n 1)"
+          docker pull -q "$base_tag"
+          base_ref="$base_tag@$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$base_tag" \
+              | sed -n "s|^${base_tag%:*}@||p" | head -n 1)"
+          [[ "$base_ref" == *@sha256:* ]] || { echo "The digest of $base_tag is unknown." >&2; exit 1; }
+          docker build \
+              --build-arg "BASE_IMAGE=$base_ref" \
+              --build-arg "BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --build-arg "GUSTAW_SECURITY_SCANNER_COMMIT=$(git rev-parse --short=12 HEAD)" \
+              --label "org.opencontainers.image.source=$REPOSITORY" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              -t "$IMAGE:$VERSION" -t "$IMAGE:latest" \
+              -f Dockerfile .
+      - name: Push the image
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:latest"
+      # The bundle: compose.yaml with the image of this version, prepare.sh and the grants files of the project.
+      - name: Build the deploy bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bundle="dist/bundle"
+          mkdir -p "$bundle"
+          sed "s|image: $IMAGE:<version>|image: $IMAGE:$VERSION|" compose.yaml > "$bundle/compose.yaml"
+          grep -q "image: $IMAGE:$VERSION" "$bundle/compose.yaml" || { echo "compose.yaml names no image." >&2; exit 1; }
+          cp prepare.sh "$bundle/"
+          for name in hostops-grants.yaml maya-auth-vaultkeeper-daemon-grants.yaml; do
+              [ ! -f "$name" ] || cp "$name" "$bundle/"
+          done
+          chmod 755 "$bundle/prepare.sh"
+          tar -czf "dist/$SERVICE-deploy-$VERSION.tar.gz" -C "$bundle" .
+          cd dist && sha256sum "$SERVICE-deploy-$VERSION.tar.gz" > SHA256SUMS
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$TAG" "dist/$SERVICE-deploy-$VERSION.tar.gz" dist/SHA256SUMS --title "$TAG" \
+              --notes "Image $IMAGE:$VERSION and its deploy bundle."

@@ -1,7 +1,6 @@
 """Docker and the host for the scanner: the interface, and the data that its implementations give.
 
-The implementation is hostops.HostopsHost: the host operation service hostops of the host (project
-gustaw_vaultkeeper). The container has no Docker CLI and no Docker socket. The tests use a fake of the interface.
+The implementation is hostops.HostopsHost: the host operation service hostops of the host. The container has no Docker CLI and no Docker socket. The tests use a fake of the interface.
 """
 from __future__ import annotations
 

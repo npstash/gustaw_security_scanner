@@ -1,11 +1,10 @@
-# Pinned runtime dependencies. cryptography and keyring are for the vault tool (maya-agent-kit/tools/auth).
+# Pinned runtime dependencies. The wheels of maya-auth, of the client of the Agent Broker and of the client of hostops
+# come from their GitHub releases.
+maya-auth @ https://github.com/npstash/maya-auth/releases/download/maya-auth-v0.0.4/maya_auth-0.0.4-py3-none-any.whl
+gustaw-agent-broker-client @ https://github.com/npstash/gustaw_agent_broker/releases/download/gustaw-agent-broker-client-v0.0.1/gustaw_agent_broker_client-0.0.1-py3-none-any.whl
+gustaw-hostops-client @ https://github.com/npstash/gustaw_hostops/releases/download/gustaw-hostops-client-v0.0.1/gustaw_hostops_client-0.0.1-py3-none-any.whl
 PyYAML==6.0.3
-cryptography==50.0.2
-keyring==25.7.0
 # packaging compares the versions of library packages.
 packaging==26.3
-# The client library of the Agent Broker: an editable install, because it finds its certificate in its folder.
-# The path is relative to this project: the workspace, a clone beside the broker, and the image (/opt/).
--e ../gustaw_agent_broker/components/client
 # pip of the venv seed (python3 -m venv) is older: this pin upgrades it.
 pip==26.2.0

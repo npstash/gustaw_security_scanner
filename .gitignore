@@ -5,7 +5,7 @@ venv/
 # Python bytecode and build metadata
 *.egg-info/
 
-# The variables of compose.yaml, written by update.sh
+# The variables of compose.yaml, written by prepare.sh
 .env
 
 # Generated and intermediate files

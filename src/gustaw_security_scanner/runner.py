@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class CommandResult:
-    argv: tuple[str, ...]  # the command for a report, e.g. ("hostops", "run-container", <image>)
+    argv: tuple[str, ...]  # the command for a report, e.g. ("hostops", "containers.run", <image>)
     returncode: int
     stdout: str
     stderr: str

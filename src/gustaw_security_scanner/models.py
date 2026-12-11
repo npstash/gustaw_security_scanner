@@ -71,7 +71,7 @@ class ScanMethod(Enum):
 
     ROOTFS = "rootfs"  # the host file system, read-only
     REMOTE = "remote"  # the image from its registry, by digest
-    ARCHIVE = "archive"  # the local image as a tar file: the run-container mount source image:<id>
+    ARCHIVE = "archive"  # the local image as a tar file: the containers.run mount source image:<id>
 
 
 @dataclass(frozen=True)

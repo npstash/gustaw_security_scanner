@@ -1,0 +1,8 @@
+# The image holds only the files of the repository: no git data and no local files.
+.git
+.github
+**/.local_assets
+**/.venv
+**/*.egg-info
+**/__pycache__
+.env

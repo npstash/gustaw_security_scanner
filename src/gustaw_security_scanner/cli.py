@@ -16,11 +16,12 @@ from dataclasses import replace
 import logging
 import signal
 import sys
-from pathlib import Path
 from types import FrameType
 
-from . import dependencies, secrets_proxy
-from .config import ConfigError, Folders, Settings, environment, load
+from gustaw_hostops_client import hostops_client
+from maya_auth import CredentialStore, CredentialStoreError, CredentialStoreFactory
+
+from .config import BROKER_PASSWORD, BROKER_USERNAME, ConfigError, Credentials, Folders, Settings, environment, load
 from .executor import Executor
 from .hostops import HostopsHost
 from .lock import HostLock
@@ -33,7 +34,6 @@ from .service import Service
 from .store import Store, StoreError
 
 log = logging.getLogger("gustaw_security_scanner")
-PROJECT = Path(__file__).resolve().parents[2]
 
 
 def _logging(level: str, folders: Folders | None) -> None:
@@ -45,16 +45,31 @@ def _logging(level: str, folders: Folders | None) -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
-def _build(settings: Settings, folders: Folders) -> tuple[Store, Pipeline, ApiPoster]:
-    secrets = secrets_proxy.open_secrets(settings.credentials, lambda name: dependencies.find(name, PROJECT))
+def preload(credentials_store: CredentialStore, creds: Credentials) -> None:
+    """Preload each secret of ``creds`` into the store. A missing secret raises SecretNotFoundError."""
+    with credentials_store.preload() as block:
+        for ref in creds.secrets.values():
+            block.read(vault=creds.vault, system=ref.system, key=ref.key, env=ref.env)
+
+
+def read_secret(credentials_store: CredentialStore, creds: Credentials, name: str) -> str:
+    """The value of the secret ``name`` of ``creds``."""
+    ref = creds.secrets[name]
+    return credentials_store.get_secret(vault=creds.vault, system=ref.system, key=ref.key)
+
+
+def _build(settings: Settings, folders: Folders,
+           credentials_store: CredentialStore) -> tuple[Store, Pipeline, ApiPoster]:
+    creds = settings.credentials
     mm = settings.mattermost
-    poster = ApiPoster(mm.base_url, secrets.get_secret(mm.token_secret), mm.channel)
+    poster = ApiPoster(mm.base_url, read_secret(credentials_store, creds, mm.token_secret), mm.channel)
     log.info("host access: hostops at %s", settings.docker.hostops)
-    host = HostopsHost(settings.docker.hostops)
+    host = HostopsHost(hostops_client(settings.docker.hostops))
     store = Store(folders.data / "state.db")
     pipeline = Pipeline(host, settings, folders, store, poster,
-                        Planner(BrokerAsker(settings.planner, secrets.get_secret("broker_username"),
-                                            secrets.get_secret("broker_password")), settings.planner.batch),
+                        Planner(BrokerAsker(settings.planner, read_secret(credentials_store, creds, BROKER_USERNAME),
+                                            read_secret(credentials_store, creds, BROKER_PASSWORD)),
+                                settings.planner.batch),
                         Executor(host),
                         HostLock(folders.data / "host.lock"), HttpRegistry())
     return store, pipeline, poster
@@ -79,9 +94,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConfigError("--dry-run works only with scan")
             settings = replace(settings, dry_run=True)
         _logging(settings.log_level, folders)
-        store, pipeline, poster = _build(settings, folders)
-    except (ConfigError, secrets_proxy.SecretError, dependencies.DependencyError, PostError, StoreError,
-            OSError) as exc:
+        credentials_store = CredentialStoreFactory.default(socket=settings.credentials.socket)
+        preload(credentials_store, settings.credentials)
+        store, pipeline, poster = _build(settings, folders, credentials_store)
+    except (ConfigError, CredentialStoreError, PostError, StoreError, OSError) as exc:
         log.error("start failed: %s", exc)
         return 1
     if args.command == "check":

@@ -20,8 +20,6 @@ from gustaw_security_scanner.models import ActionStatus, FixAction, FixKind, Imp
 from gustaw_security_scanner.service import next_run
 from gustaw_security_scanner.store import Store
 
-PROJECT = Path(__file__).resolve().parent.parent
-
 
 def action(kind: FixKind = FixKind.APT_UPGRADE, packages: tuple[str, ...] = ("openssl",),
            status: ActionStatus = ActionStatus.AWAITING, targets: tuple[str, ...] = ("host",),
@@ -188,8 +186,56 @@ def test_next_run_is_today_or_tomorrow() -> None:
     assert next_run(datetime(2026, 11, 22, 22, 0), 22, 0) == datetime(2026, 11, 23, 22, 0)
 
 
-def test_example_configuration_needs_a_digest() -> None:
-    raw = yaml.safe_load((PROJECT / "config" / "config.example.yaml").read_text())
+CONFIG = """\
+schedule: "off"
+limits: {approve: 20, manual: 20}
+approvers: [nestor]
+listen: {host: 0.0.0.0, port: 8080}
+mattermost:
+  base_url: http://mattermost:8065
+  channel: my-team:security-alerts
+  callback_url: http://gustaw_security_scanner:8080/mattermost/action
+  token_secret: mattermost_token
+  mention_on_critical: all
+trivy:
+  image: aquasec/trivy:<version>@sha256:<index digest>
+  timeout: 30m
+  hidden_paths: [/home, /root, /mnt, /media, /var/lib/docker, /proc, /sys, /run]
+planner:
+  url: https://h:38443
+  cert_file: /home/gustaw_security_scanner/.config/gustaw_security_scanner/agent_broker.crt
+  agents:
+    claude: {tools: [WebSearch, WebFetch], effort: medium}
+    opencode: {tools: [webfetch, websearch]}
+  models: [claude:<model>, claude:other]
+  model: claude:<model>
+  workspace: gustaw_security_scanner
+  batch: 5
+  timeout_seconds: 1800
+docker:
+  hostops: /run/gustaw/hostops.sock
+  aio_mastercontainer: nextcloud-aio-mastercontainer
+  aio_image_prefix: ghcr.io/nextcloud-releases/
+deployment:
+  workspace_folder: projects/deployment_h
+  host_clone: <host clone>
+  host_name: h
+  local_images:
+    app: {project_folder: projects/g/app, deploy_folder: app}
+exposure: {caddy_container: caddy, caddyfile: /etc/caddy/Caddyfile}
+log_level: INFO
+credentials:
+  vault: vault-example
+  socket: /run/example/maya-auth-vaultkeeper-daemon.sock
+  secrets:
+    mattermost_token: {system: Example Mattermost 01, key: token, env: GUSTAW_SECURITY_SCANNER_MATTERMOST_TOKEN}
+    broker_username: {system: Example Broker 01, key: username, env: GUSTAW_SECURITY_SCANNER_BROKER_USERNAME}
+    broker_password: {system: Example Broker 01, key: password, env: GUSTAW_SECURITY_SCANNER_BROKER_PASSWORD}
+"""
+
+
+def test_the_configuration_needs_a_digest() -> None:
+    raw = yaml.safe_load(CONFIG)
     raw["deployment"]["host_clone"] = "/home/u/repos/deployment_h"
     with pytest.raises(ConfigError, match="digest"):
         parse(raw)
@@ -223,7 +269,7 @@ def test_planner_models_choose_agent_tools_and_effort() -> None:
 
 
 def test_a_dry_run_is_not_a_setting() -> None:
-    raw = yaml.safe_load((PROJECT / "config" / "config.example.yaml").read_text())
+    raw = yaml.safe_load(CONFIG)
     raw["trivy"]["image"] = "aquasec/trivy:0.76.2@sha256:" + "b" * 64
     raw["deployment"]["host_clone"] = "/home/u/repos/deployment_h"
     assert parse(raw).dry_run is False
@@ -233,7 +279,7 @@ def test_a_dry_run_is_not_a_setting() -> None:
 
 
 def test_the_hostops_socket_has_a_default_and_is_required() -> None:
-    raw = yaml.safe_load((PROJECT / "config" / "config.example.yaml").read_text())
+    raw = yaml.safe_load(CONFIG)
     raw["trivy"]["image"] = "aquasec/trivy:0.76.2@sha256:" + "b" * 64
     raw["deployment"]["host_clone"] = "/home/u/repos/deployment_h"
     assert parse(raw).docker.hostops == "/run/gustaw/hostops.sock"

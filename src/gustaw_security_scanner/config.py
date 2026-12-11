@@ -8,11 +8,13 @@ from pathlib import Path
 
 import yaml
 
-from .jsonutil import as_bool, as_dict, as_int, as_str, str_list
+from .jsonutil import as_bool, as_dict, as_int, as_str, opt_str, str_list
 
 APP_FOLDER = Path("gustaw_security_scanner")
 CONFIG_FILE = "config.yaml"
 HOSTOPS_SOCKET = "/run/gustaw/hostops.sock"  # the default of docker.hostops
+BROKER_USERNAME = "broker_username"  # the name of the login of the Agent Broker in credentials.secrets
+BROKER_PASSWORD = "broker_password"
 
 
 class ConfigError(ValueError):
@@ -136,6 +138,24 @@ class LimitSettings:
 
 
 @dataclass(frozen=True)
+class SecretRef:
+    """Where a secret is: its system and key in the vault, and the environment variable of the environment source."""
+
+    system: str
+    key: str
+    env: str | None
+
+
+@dataclass(frozen=True)
+class Credentials:
+    """The secrets of the service in the credential store of maya-auth."""
+
+    vault: str
+    socket: str  # the socket of the credential daemon; empty: no credential daemon
+    secrets: dict[str, SecretRef]  # by the name of the secret, e.g. broker_username
+
+
+@dataclass(frozen=True)
 class Settings:
     schedule: tuple[int, int] | None  # hour, minute in the local time of the host; None: no daily scan
     dry_run: bool  # only from scan --dry-run: the run makes dry fixes, which run no command
@@ -149,7 +169,7 @@ class Settings:
     docker: DockerSettings
     deployment: DeploymentSettings
     exposure: ExposureSettings
-    credentials: dict[str, object]
+    credentials: Credentials
     limits: LimitSettings = LimitSettings(approve=20, manual=20)
 
 
@@ -170,6 +190,19 @@ def _channel(value: str) -> str:
     if not _CHANNEL.match(value):
         raise ConfigError("mattermost.channel: expected team:channel, e.g. home-ops:security-alerts")
     return value
+
+
+def _credentials(raw: dict[str, object]) -> Credentials:
+    secrets: dict[str, SecretRef] = {}
+    for name, raw_ref in as_dict(raw.get("secrets"), "credentials.secrets").items():
+        ref = as_dict(raw_ref, f"credentials.secrets.{name}")
+        secrets[name] = SecretRef(system=as_str(ref.get("system"), f"credentials.secrets.{name}.system"),
+                                  key=as_str(ref.get("key"), f"credentials.secrets.{name}.key"),
+                                  env=opt_str(ref.get("env"), f"credentials.secrets.{name}.env"))
+    return Credentials(vault=as_str(raw.get("vault"), "credentials.vault"),
+                       socket=as_str(raw.get("socket", ""), "credentials.socket"), secrets=secrets)
+
+
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 
 
@@ -265,7 +298,7 @@ def parse(raw: object) -> Settings:
                 caddy_container=as_str(exposure.get("caddy_container", ""), "exposure.caddy_container"),
                 caddyfile=as_str(exposure.get("caddyfile", "/etc/caddy/Caddyfile"), "exposure.caddyfile"),
             ),
-            credentials=as_dict(root.get("credentials"), "credentials"),
+            credentials=_credentials(as_dict(root.get("credentials"), "credentials")),
             limits=limits,
         )
     except ValueError as exc:
@@ -277,6 +310,11 @@ def parse(raw: object) -> Settings:
                           f"{settings.docker.hostops!r}; the service has no Docker CLI")
     if not _PATH.match(settings.deployment.host_clone):
         raise ConfigError(f"deployment: not a valid absolute path: {settings.deployment.host_clone!r}")
+    if settings.credentials.socket and not _PATH.match(settings.credentials.socket):
+        raise ConfigError(f"credentials.socket: give an absolute path, not {settings.credentials.socket!r}")
+    for name in (settings.mattermost.token_secret, BROKER_USERNAME, BROKER_PASSWORD):
+        if name not in settings.credentials.secrets:
+            raise ConfigError(f"credentials.secrets: the secret {name} is missing")
     if not _DIGEST.search(settings.trivy.image):
         raise ConfigError("trivy.image: pin the image with its digest, e.g. aquasec/trivy:0.76.2@sha256:...")
     return settings

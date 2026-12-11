@@ -5,7 +5,9 @@ import json
 from dataclasses import dataclass, field, replace
 from collections.abc import Callable
 
-from gustaw_security_scanner.config import Settings, parse
+from maya_auth import FakeSecret
+
+from gustaw_security_scanner.config import BROKER_PASSWORD, BROKER_USERNAME, SecretRef, Settings, parse
 from gustaw_security_scanner.host import (REBOOT_LINES, ComposeServices, ContainerInfo, ContainerRun, HostAccess, ImageInfo,
                                    Step, StepResult)
 from gustaw_security_scanner.mattermost import Poster
@@ -149,6 +151,17 @@ class FakePoster(Poster):
 
 
 DIGEST = "aquasec/trivy:0.76.2@sha256:" + "a" * 64
+# The secrets of the configuration of the tests, and their values in the fake credential store. The names are invented.
+VAULT = "vault-example"
+SECRETS = {
+    "mattermost_token": SecretRef(system="Example Mattermost 01", key="token",
+                                  env="GUSTAW_SECURITY_SCANNER_MATTERMOST_TOKEN"),
+    BROKER_USERNAME: SecretRef(system="Example Broker 01", key="username", env="GUSTAW_SECURITY_SCANNER_BROKER_USERNAME"),
+    BROKER_PASSWORD: SecretRef(system="Example Broker 01", key="password", env="GUSTAW_SECURITY_SCANNER_BROKER_PASSWORD"),
+}
+SECRET_VALUES = {"mattermost_token": "token-1", BROKER_USERNAME: "user-1", BROKER_PASSWORD: "password-1"}
+FAKE_SECRETS = [FakeSecret(vault=VAULT, system=SECRETS[name].system, key=SECRETS[name].key, value=value)
+                for name, value in SECRET_VALUES.items()]
 
 
 def settings(dry: bool = True) -> Settings:
@@ -170,7 +183,8 @@ def settings(dry: bool = True) -> Settings:
                     "models": ["claude:opus", "claude:sonnet", "opencode:cloudflare/@cf/openai/gpt-oss-120b"],
                     "agents": {"claude": {"tools": ["WebSearch", "WebFetch"], "effort": "medium"},
                                "opencode": {"tools": ["webfetch", "websearch"]}}},
-        "credentials": {"secrets": {"mattermost_token": {"env": "TOKEN"}}},
+        "credentials": {"vault": VAULT, "socket": "/run/example/maya-auth-vaultkeeper-daemon.sock", "secrets": {
+            name: {"system": ref.system, "key": ref.key, "env": ref.env} for name, ref in SECRETS.items()}},
     }), dry_run=dry)
 
 
